@@ -1,0 +1,14 @@
+# Virtual environment
+.venv/
+
+# Python cache
+__pycache__/
+*.pyc
+.pytest_cache/
+
+# Secrets (API keys later)
+.env
+
+# Editor and OS files
+.vscode/
+Thumbs.db
