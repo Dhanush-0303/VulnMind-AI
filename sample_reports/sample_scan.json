@@ -1,0 +1,30 @@
+{
+  "scan_metadata": {
+    "target": "demo.example.local",
+    "scan_date": "2026-12-09",
+    "scanner": "Simulated sample data"
+  },
+  "vulnerabilities": [
+    {
+      "id": "VM-001",
+      "title": "Information Disclosure",
+      "severity": "Low",
+      "description": "The server version is exposed in HTTP response headers.",
+      "affected_asset": "demo.example.local"
+    },
+    {
+      "id": "VM-002",
+      "title": "SQL Injection",
+      "severity": "Critical",
+      "description": "The login form parameter 'username' appears to be injectable.",
+      "affected_asset": "demo.example.local/login"
+    },
+    {
+      "id": "VM-003",
+      "title": "Missing Security Headers",
+      "severity": "Medium",
+      "description": "Content-Security-Policy and X-Frame-Options headers are not set.",
+      "affected_asset": "demo.example.local"
+    }
+  ]
+}

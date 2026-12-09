@@ -1,0 +1,284 @@
+"""Vulnerability analysis engine for VulnMind AI.
+
+Responsibilities (all deterministic, no AI involved):
+    1. Load a JSON vulnerability report from disk.
+    2. Validate the report structure and every vulnerability field.
+    3. Classify severity and assign an internal risk score.
+    4. Prioritize (sort) findings.
+    5. Generate a security summary.
+
+NOTE: The scores below are internal prioritization values.
+They are NOT official CVSS scores.
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+from dataclasses import dataclass, field
+from enum import Enum
+from pathlib import Path
+from typing import Any
+
+logger = logging.getLogger(__name__)
+
+# Reports from untrusted sources can be huge; refuse anything above this size.
+MAX_REPORT_SIZE_BYTES: int = 5 * 1024 * 1024  # 5 MB
+MAX_TEXT_LENGTH: int = 5000
+REQUIRED_FIELDS: tuple[str, ...] = (
+    "id",
+    "title",
+    "severity",
+    "description",
+    "affected_asset",
+)
+
+
+# --------------------------------------------------------------------------
+# Custom exceptions
+# --------------------------------------------------------------------------
+class AnalyzerError(Exception):
+    """Base class for all analyzer errors."""
+
+
+class ReportLoadError(AnalyzerError):
+    """The report file could not be found, read or parsed."""
+
+
+class ReportValidationError(AnalyzerError):
+    """The report was loaded, but its structure or contents are invalid."""
+
+
+# --------------------------------------------------------------------------
+# Severity model
+# --------------------------------------------------------------------------
+class Severity(Enum):
+    """Severity levels. The value is the internal risk score."""
+
+    CRITICAL = 10
+    HIGH = 7
+    MEDIUM = 4
+    LOW = 1
+    INFO = 0
+
+    @classmethod
+    def from_string(cls, raw: str) -> "Severity":
+        """Convert text such as 'critical' or ' High ' into a Severity.
+
+        Raises:
+            ReportValidationError: if the text is not a known severity.
+        """
+        key = raw.strip().upper()
+        try:
+            return cls[key]
+        except KeyError:
+            valid = ", ".join(member.name.title() for member in cls)
+            raise ReportValidationError(
+                f"Unknown severity '{raw}'. Valid values: {valid}."
+            ) from None
+
+
+@dataclass(frozen=True)
+class Vulnerability:
+    """A single validated vulnerability finding."""
+
+    id: str
+    title: str
+    severity: Severity
+    description: str
+    affected_asset: str
+
+    @property
+    def risk_score(self) -> int:
+        """Deterministic internal risk score derived from severity."""
+        return self.severity.value
+
+
+@dataclass
+class AnalysisResult:
+    """Everything the analyzer produces for one report."""
+
+    metadata: dict[str, str]
+    vulnerabilities: list[Vulnerability]
+    summary: dict[str, Any] = field(default_factory=dict)
+
+
+# --------------------------------------------------------------------------
+# Step 1: loading
+# --------------------------------------------------------------------------
+def load_report(path: str | Path) -> dict[str, Any]:
+    """Load a JSON report from disk and return it as a dictionary.
+
+    Raises:
+        ReportLoadError: for missing file, wrong type, too large, bad JSON.
+    """
+    file_path = Path(path)
+
+    if not file_path.is_file():
+        raise ReportLoadError(f"Report file not found: {file_path}")
+    if file_path.suffix.lower() != ".json":
+        raise ReportLoadError(f"Report must be a .json file: {file_path.name}")
+    if file_path.stat().st_size > MAX_REPORT_SIZE_BYTES:
+        raise ReportLoadError(
+            f"Report is larger than {MAX_REPORT_SIZE_BYTES // (1024 * 1024)} MB."
+        )
+
+    try:
+        with file_path.open("r", encoding="utf-8") as handle:
+            data = json.load(handle)
+    except json.JSONDecodeError as exc:
+        raise ReportLoadError(f"Invalid JSON in {file_path.name}: {exc}") from exc
+    except (OSError, UnicodeDecodeError) as exc:
+        raise ReportLoadError(f"Could not read {file_path.name}: {exc}") from exc
+
+    logger.info("Loaded report %s", file_path.name)
+    return data
+
+
+# --------------------------------------------------------------------------
+# Step 2: validation
+# --------------------------------------------------------------------------
+def _clean_text(value: Any, field_name: str, index: int) -> str:
+    """Return a stripped string or raise if the value is not usable text."""
+    if not isinstance(value, str):
+        raise ReportValidationError(
+            f"Vulnerability #{index}: '{field_name}' must be text."
+        )
+    cleaned = value.strip()
+    if not cleaned:
+        raise ReportValidationError(
+            f"Vulnerability #{index}: '{field_name}' must not be empty."
+        )
+    if len(cleaned) > MAX_TEXT_LENGTH:
+        raise ReportValidationError(
+            f"Vulnerability #{index}: '{field_name}' is longer than "
+            f"{MAX_TEXT_LENGTH} characters."
+        )
+    return cleaned
+
+
+def validate_vulnerability(item: Any, index: int) -> Vulnerability:
+    """Validate one raw vulnerability entry and convert it to a dataclass."""
+    if not isinstance(item, dict):
+        raise ReportValidationError(f"Vulnerability #{index} must be an object.")
+
+    missing = [name for name in REQUIRED_FIELDS if name not in item]
+    if missing:
+        raise ReportValidationError(
+            f"Vulnerability #{index} is missing field(s): {', '.join(missing)}."
+        )
+
+    severity_raw = _clean_text(item["severity"], "severity", index)
+    return Vulnerability(
+        id=_clean_text(item["id"], "id", index),
+        title=_clean_text(item["title"], "title", index),
+        severity=Severity.from_string(severity_raw),
+        description=_clean_text(item["description"], "description", index),
+        affected_asset=_clean_text(item["affected_asset"], "affected_asset", index),
+    )
+
+
+def validate_report(data: Any) -> tuple[dict[str, str], list[Vulnerability]]:
+    """Validate the whole report.
+
+    Expected shape:
+        {
+          "scan_metadata": {"target": "...", "scan_date": "...", "scanner": "..."},
+          "vulnerabilities": [ {id, title, severity, description, affected_asset} ]
+        }
+
+    Returns:
+        (metadata, list of validated Vulnerability objects)
+    """
+    if not isinstance(data, dict):
+        raise ReportValidationError("Report root must be a JSON object.")
+
+    metadata_raw = data.get("scan_metadata", {})
+    if not isinstance(metadata_raw, dict):
+        raise ReportValidationError("'scan_metadata' must be an object.")
+    # Keep only simple text values; ignore anything unexpected.
+    metadata = {
+        str(key): str(value)
+        for key, value in metadata_raw.items()
+        if isinstance(value, (str, int, float))
+    }
+
+    if "vulnerabilities" not in data:
+        raise ReportValidationError("Report is missing the 'vulnerabilities' list.")
+    raw_items = data["vulnerabilities"]
+    if not isinstance(raw_items, list):
+        raise ReportValidationError("'vulnerabilities' must be a list.")
+
+    vulnerabilities: list[Vulnerability] = []
+    seen_ids: set[str] = set()
+    for index, item in enumerate(raw_items, start=1):
+        vuln = validate_vulnerability(item, index)
+        if vuln.id in seen_ids:
+            raise ReportValidationError(f"Duplicate vulnerability id: '{vuln.id}'.")
+        seen_ids.add(vuln.id)
+        vulnerabilities.append(vuln)
+
+    return metadata, vulnerabilities
+
+
+# --------------------------------------------------------------------------
+# Step 3: prioritization
+# --------------------------------------------------------------------------
+def prioritize(vulnerabilities: list[Vulnerability]) -> list[Vulnerability]:
+    """Sort findings: highest risk score first, then alphabetically by title.
+
+    Returns a new list; the input list is not modified.
+    """
+    return sorted(vulnerabilities, key=lambda v: (-v.risk_score, v.title.lower()))
+
+
+# --------------------------------------------------------------------------
+# Step 4: summary
+# --------------------------------------------------------------------------
+def overall_risk_level(vulnerabilities: list[Vulnerability]) -> str:
+    """Overall rating = the worst severity present ('None' if no findings)."""
+    if not vulnerabilities:
+        return "None"
+    worst = max(vulnerabilities, key=lambda v: v.risk_score)
+    return worst.severity.name.title()
+
+
+def generate_summary(vulnerabilities: list[Vulnerability]) -> dict[str, Any]:
+    """Build a deterministic security summary dictionary."""
+    counts = {severity.name.title(): 0 for severity in Severity}
+    for vuln in vulnerabilities:
+        counts[vuln.severity.name.title()] += 1
+
+    total_score = sum(v.risk_score for v in vulnerabilities)
+    level = overall_risk_level(vulnerabilities)
+    total = len(vulnerabilities)
+
+    if total == 0:
+        text = "No vulnerabilities were reported."
+    else:
+        text = (
+            f"{total} finding(s) reported. Overall risk level: {level}. "
+            f"Critical: {counts['Critical']}, High: {counts['High']}, "
+            f"Medium: {counts['Medium']}, Low: {counts['Low']}, "
+            f"Info: {counts['Info']}."
+        )
+
+    return {
+        "total_findings": total,
+        "severity_counts": counts,
+        "total_risk_score": total_score,
+        "overall_risk_level": level,
+        "text": text,
+    }
+
+
+# --------------------------------------------------------------------------
+# Public entry point
+# --------------------------------------------------------------------------
+def analyze_report(path: str | Path) -> AnalysisResult:
+    """Run the full pipeline: load -> validate -> prioritize -> summarize."""
+    data = load_report(path)
+    metadata, vulnerabilities = validate_report(data)
+    ordered = prioritize(vulnerabilities)
+    summary = generate_summary(ordered)
+    return AnalysisResult(metadata=metadata, vulnerabilities=ordered, summary=summary)
