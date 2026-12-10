@@ -12,3 +12,4 @@ __pycache__/
 # Editor and OS files
 .vscode/
 Thumbs.db
+logs/

@@ -3,19 +3,26 @@
 Usage:
     python main.py                              # uses the sample report
     python main.py path\\to\\your_report.json    # analyze another report
+    python main.py --json                       # machine-readable output
 """
 
 from __future__ import annotations
 
 import argparse
+import json
 import logging
 import sys
 from pathlib import Path
 
+from app.core.logging_config import setup_logging
 from app.engines.analyzer import AnalysisResult, AnalyzerError, analyze_report
 
-DEFAULT_REPORT = Path(__file__).resolve().parent / "sample_reports" / "sample_scan.json"
+PROJECT_ROOT = Path(__file__).resolve().parent
+DEFAULT_REPORT = PROJECT_ROOT / "sample_reports" / "sample_scan.json"
+LOG_DIR = PROJECT_ROOT / "logs"
 LINE = "=" * 64
+
+logger = logging.getLogger(__name__)
 
 
 def print_results(result: AnalysisResult) -> None:
@@ -45,7 +52,12 @@ def print_results(result: AnalysisResult) -> None:
     print(LINE)
 
 
-def main(argv: list[str] | None = None) -> int:
+def print_json(result: AnalysisResult) -> None:
+    """Print the analysis as JSON (nothing else is printed to stdout)."""
+    print(json.dumps(result.to_dict(), indent=2))
+
+
+def main(argv: list[str] | None = None, log_dir: Path = LOG_DIR) -> int:
     """Parse arguments, run the analysis, return a process exit code."""
     parser = argparse.ArgumentParser(description="VulnMind AI analysis engine")
     parser.add_argument(
@@ -54,17 +66,26 @@ def main(argv: list[str] | None = None) -> int:
         default=str(DEFAULT_REPORT),
         help="Path to a JSON vulnerability report (default: sample report)",
     )
+    parser.add_argument(
+        "--json",
+        action="store_true",
+        help="Print results as JSON instead of the formatted report",
+    )
     args = parser.parse_args(argv)
 
-    logging.basicConfig(level=logging.WARNING, format="%(levelname)s: %(message)s")
+    setup_logging(log_dir)
 
     try:
         result = analyze_report(args.report)
     except AnalyzerError as exc:
+        logger.error("Analysis failed: %s", exc)
         print(f"ERROR: {exc}", file=sys.stderr)
         return 1
 
-    print_results(result)
+    if args.json:
+        print_json(result)
+    else:
+        print_results(result)
     return 0
 
 

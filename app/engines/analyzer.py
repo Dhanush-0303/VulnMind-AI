@@ -93,6 +93,17 @@ class Vulnerability:
         """Deterministic internal risk score derived from severity."""
         return self.severity.value
 
+    def to_dict(self) -> dict[str, Any]:
+        """Convert to a plain dictionary that can be written as JSON."""
+        return {
+            "id": self.id,
+            "title": self.title,
+            "severity": self.severity.name.title(),
+            "risk_score": self.risk_score,
+            "description": self.description,
+            "affected_asset": self.affected_asset,
+        }
+
 
 @dataclass
 class AnalysisResult:
@@ -101,6 +112,14 @@ class AnalysisResult:
     metadata: dict[str, str]
     vulnerabilities: list[Vulnerability]
     summary: dict[str, Any] = field(default_factory=dict)
+
+    def to_dict(self) -> dict[str, Any]:
+        """Convert the whole result to a JSON-friendly dictionary."""
+        return {
+            "metadata": self.metadata,
+            "summary": self.summary,
+            "vulnerabilities": [v.to_dict() for v in self.vulnerabilities],
+        }
 
 
 # --------------------------------------------------------------------------
@@ -277,8 +296,14 @@ def generate_summary(vulnerabilities: list[Vulnerability]) -> dict[str, Any]:
 # --------------------------------------------------------------------------
 def analyze_report(path: str | Path) -> AnalysisResult:
     """Run the full pipeline: load -> validate -> prioritize -> summarize."""
+    logger.info("Analysis started for %r", str(path))
     data = load_report(path)
     metadata, vulnerabilities = validate_report(data)
     ordered = prioritize(vulnerabilities)
     summary = generate_summary(ordered)
+    logger.info(
+        "Analysis finished: %d finding(s), overall risk %s",
+        summary["total_findings"],
+        summary["overall_risk_level"],
+    )
     return AnalysisResult(metadata=metadata, vulnerabilities=ordered, summary=summary)
