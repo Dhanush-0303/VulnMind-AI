@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 from dataclasses import dataclass, field
 from enum import Enum
 from pathlib import Path
@@ -25,6 +26,9 @@ logger = logging.getLogger(__name__)
 # Reports from untrusted sources can be huge; refuse anything above this size.
 MAX_REPORT_SIZE_BYTES: int = 5 * 1024 * 1024  # 5 MB
 MAX_TEXT_LENGTH: int = 5000
+# Optional fields: a finding is valid without them.
+CONFIDENCE_LEVELS: tuple[str, ...] = ("Low", "Medium", "High", "Confirmed")
+_CWE_RE = re.compile(r"^(?:CWE-)?(\d{1,5})$", re.IGNORECASE)
 REQUIRED_FIELDS: tuple[str, ...] = (
     "id",
     "title",
@@ -87,6 +91,11 @@ class Vulnerability:
     severity: Severity
     description: str
     affected_asset: str
+    # Optional details (empty string = not provided by the source).
+    evidence: str = ""
+    confidence: str = ""  # Low, Medium, High or Confirmed
+    cwe_id: str = ""  # normalized, for example "CWE-79"
+    recommendation: str = ""
 
     @property
     def risk_score(self) -> int:
@@ -94,8 +103,11 @@ class Vulnerability:
         return self.severity.value
 
     def to_dict(self) -> dict[str, Any]:
-        """Convert to a plain dictionary that can be written as JSON."""
-        return {
+        """Convert to a plain dictionary that can be written as JSON.
+
+        Optional fields are included only when they have a value.
+        """
+        data: dict[str, Any] = {
             "id": self.id,
             "title": self.title,
             "severity": self.severity.name.title(),
@@ -103,6 +115,11 @@ class Vulnerability:
             "description": self.description,
             "affected_asset": self.affected_asset,
         }
+        for name in ("evidence", "confidence", "cwe_id", "recommendation"):
+            value = getattr(self, name)
+            if value:
+                data[name] = value
+        return data
 
 
 @dataclass
@@ -176,6 +193,49 @@ def _clean_text(value: Any, field_name: str, index: int) -> str:
     return cleaned
 
 
+def _optional_text(item: dict[str, Any], field_name: str, index: int) -> str:
+    """Read an optional text field: missing, null or blank means 'not provided'."""
+    value = item.get(field_name)
+    if value is None:
+        return ""
+    if not isinstance(value, str):
+        raise ReportValidationError(
+            f"Vulnerability #{index}: '{field_name}' must be text."
+        )
+    cleaned = value.strip()
+    if len(cleaned) > MAX_TEXT_LENGTH:
+        raise ReportValidationError(
+            f"Vulnerability #{index}: '{field_name}' is longer than "
+            f"{MAX_TEXT_LENGTH} characters."
+        )
+    return cleaned
+
+
+def _normalize_confidence(raw: str, index: int) -> str:
+    """'high' -> 'High'. Blank stays blank. Unknown values are rejected."""
+    if not raw:
+        return ""
+    for level in CONFIDENCE_LEVELS:
+        if raw.lower() == level.lower():
+            return level
+    raise ReportValidationError(
+        f"Vulnerability #{index}: unknown confidence '{raw}'. "
+        f"Valid values: {', '.join(CONFIDENCE_LEVELS)}."
+    )
+
+
+def _normalize_cwe(raw: str, index: int) -> str:
+    """'79', 'cwe-79' and 'CWE-79' all become 'CWE-79'."""
+    if not raw:
+        return ""
+    match = _CWE_RE.match(raw)
+    if not match or int(match.group(1)) == 0:
+        raise ReportValidationError(
+            f"Vulnerability #{index}: invalid CWE id '{raw}' (expected like 'CWE-79')."
+        )
+    return f"CWE-{int(match.group(1))}"
+
+
 def validate_vulnerability(item: Any, index: int) -> Vulnerability:
     """Validate one raw vulnerability entry and convert it to a dataclass."""
     if not isinstance(item, dict):
@@ -194,6 +254,10 @@ def validate_vulnerability(item: Any, index: int) -> Vulnerability:
         severity=Severity.from_string(severity_raw),
         description=_clean_text(item["description"], "description", index),
         affected_asset=_clean_text(item["affected_asset"], "affected_asset", index),
+        evidence=_optional_text(item, "evidence", index),
+        confidence=_normalize_confidence(_optional_text(item, "confidence", index), index),
+        cwe_id=_normalize_cwe(_optional_text(item, "cwe_id", index), index),
+        recommendation=_optional_text(item, "recommendation", index),
     )
 
 
@@ -203,7 +267,8 @@ def validate_report(data: Any) -> tuple[dict[str, str], list[Vulnerability]]:
     Expected shape:
         {
           "scan_metadata": {"target": "...", "scan_date": "...", "scanner": "..."},
-          "vulnerabilities": [ {id, title, severity, description, affected_asset} ]
+          "vulnerabilities": [ {id, title, severity, description, affected_asset,
+                                  optional: evidence, confidence, cwe_id, recommendation} ]
         }
 
     Returns:

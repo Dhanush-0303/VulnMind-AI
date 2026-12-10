@@ -46,7 +46,7 @@ CONFIDENCE_NAMES = {
     "1": "Low",
     "2": "Medium",
     "3": "High",
-    "4": "User Confirmed",
+    "4": "Confirmed",
 }
 
 _TAG_RE = re.compile(r"<[^>]*>")
@@ -127,7 +127,7 @@ def _collect_alert(alert: Any, site_key: str, store: dict[str, dict[str, Any]]) 
         {
             "name": name,
             "severity": RISK_TO_SEVERITY[risk],
-            "confidence": CONFIDENCE_NAMES.get(confidence, "Unknown"),
+            "confidence": CONFIDENCE_NAMES.get(confidence, ""),
             "desc": _clean_text(alert.get("desc"), 1500),
             "solution": _clean_text(alert.get("solution"), 600),
             "cwe": _code(alert.get("cweid")),
@@ -155,25 +155,22 @@ def _build_finding(finding_id: str, entry: dict[str, Any], site_name: str) -> di
     uris = sorted({uri for (_, uri, _) in instances if uri})
 
     parts = [entry["desc"] or entry["name"] + "."]
-    parts.append(f"ZAP confidence: {entry['confidence']}.")
-    evidence = next((ev for ev in instances.values() if ev), "")
-    if evidence:
-        parts.append(f'Evidence: "{evidence}".')
     if uris:
         shown = ", ".join(uris[:MAX_EXAMPLE_URLS])
         more = f" (+{len(uris) - MAX_EXAMPLE_URLS} more)" if len(uris) > MAX_EXAMPLE_URLS else ""
         parts.append(f"Seen at {len(uris)} URL(s): {shown}{more}.")
-    if entry["solution"]:
-        parts.append(f"Recommended fix: {entry['solution']}")
-    if entry["cwe"].isdigit() and int(entry["cwe"]) > 0:
-        parts.append(f"CWE-{entry['cwe']}.")
 
+    cwe = entry["cwe"]
     return {
         "id": finding_id,
         "title": entry["name"],
         "severity": entry["severity"],
         "description": " ".join(parts)[: MAX_TEXT_LENGTH - 500],
         "affected_asset": uris[0] if len(uris) == 1 else site_name,
+        "evidence": next((ev for ev in instances.values() if ev), ""),
+        "confidence": entry["confidence"],
+        "cwe_id": f"CWE-{cwe}" if cwe.isdigit() and int(cwe) > 0 else "",
+        "recommendation": entry["solution"],
     }
 
 

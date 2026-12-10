@@ -62,14 +62,32 @@ def test_severity_mapping(data: dict, scope: AuthorizedScope) -> None:
     assert severities == ["High", "Medium", "Low"]
 
 
-def test_description_has_evidence_and_fix(data: dict, scope: AuthorizedScope) -> None:
+def test_structured_fields_populated(data: dict, scope: AuthorizedScope) -> None:
     xss = parse_zap_data(data, scope)["vulnerabilities"][0]
-    text = xss["description"]
-    assert "ZAP confidence: Medium." in text
-    assert 'Evidence: ""><script>alert(1);</script>".' in text  # kept exactly as ZAP saw it
-    assert "Recommended fix:" in text
-    assert "CWE-79." in text
-    assert "<p>" not in text  # HTML removed from ZAP's own description text
+    assert xss["confidence"] == "Medium"
+    assert xss["evidence"] == '"><script>alert(1);</script>'  # kept exactly as ZAP saw it
+    assert "encode output" in xss["recommendation"]
+    assert xss["cwe_id"] == "CWE-79"
+    assert "<p>" not in xss["description"]  # HTML removed from ZAP's description text
+    assert "Evidence" not in xss["description"]  # now a separate field
+
+
+def test_fields_missing_in_zap_are_blank(data: dict, scope: AuthorizedScope) -> None:
+    csp = parse_zap_data(data, scope)["vulnerabilities"][1]
+    assert csp["evidence"] == ""
+    assert csp["confidence"] == "High"
+
+
+def test_cwe_zero_or_missing_is_blank(data: dict, scope: AuthorizedScope) -> None:
+    alerts_of(data)[0]["cweid"] = "0"
+    alerts_of(data)[1].pop("cweid")
+    result = parse_zap_data(data, scope)["vulnerabilities"]
+    assert result[0]["cwe_id"] == "" and result[1]["cwe_id"] == ""
+
+
+def test_user_confirmed_maps_to_confirmed(data: dict, scope: AuthorizedScope) -> None:
+    alerts_of(data)[0]["confidence"] = "4"
+    assert parse_zap_data(data, scope)["vulnerabilities"][0]["confidence"] == "Confirmed"
 
 
 def test_multiple_urls_listed_and_asset_is_site(data: dict, scope: AuthorizedScope) -> None:
@@ -223,6 +241,6 @@ def test_cli_still_handles_plain_json_report(tmp_path: Path, capsys: pytest.Capt
 
 def test_evidence_control_characters_removed(data: dict, scope: AuthorizedScope) -> None:
     alerts_of(data)[0]["instances"][0]["evidence"] = "line1\nFAKE\x1b[31m\u202eend"
-    text = parse_zap_data(data, scope)["vulnerabilities"][0]["description"]
-    assert "\n" not in text and "\x1b" not in text and "\u202e" not in text
+    evidence = parse_zap_data(data, scope)["vulnerabilities"][0]["evidence"]
+    assert evidence == "line1 FAKE [31m end"
     

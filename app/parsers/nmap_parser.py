@@ -137,6 +137,7 @@ def _build_finding(ip: str, port: ET.Element) -> dict[str, str] | None:
     else:
         confidence = "The service name is a guess based on the port number only and is not verified."
 
+    reason = _clean_banner(state.get("reason")) or "unknown"
     return {
         "id": f"NMAP-{ip}-{protocol}-{port_number}",
         "title": f"Open port {port_number}/{protocol}" + (f" ({name})" if name else ""),
@@ -147,6 +148,16 @@ def _build_finding(ip: str, port: ET.Element) -> dict[str, str] | None:
             "An open port is an exposure to review, not a confirmed vulnerability."
         ),
         "affected_asset": f"{ip}:{port_number}/{protocol}",
+        # The connection really succeeded, so "this port is open" is certain.
+        "confidence": "High",
+        "evidence": (
+            f"Port state: open (reason: {reason}). "
+            f"Service detection method: {method or 'none'}."
+        ),
+        "recommendation": (
+            "Confirm this service is needed. If it is not, disable it, "
+            "or restrict access with a firewall."
+        ),
     }
 
 

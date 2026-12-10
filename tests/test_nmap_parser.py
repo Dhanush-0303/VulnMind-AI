@@ -80,6 +80,15 @@ def test_description_is_honest_about_evidence(tmp_path: Path, scope: AuthorizedS
     assert "guess based on the port number" in text
 
 
+def test_structured_fields(tmp_path: Path, scope: AuthorizedScope) -> None:
+    smb = parse_nmap_xml(write_xml(tmp_path, NMAP_XML), scope)["vulnerabilities"][2]
+    assert smb["confidence"] == "High"
+    assert "state: open (reason: syn-ack)" in smb["evidence"]
+    assert "method: table" in smb["evidence"]
+    assert "firewall" in smb["recommendation"]
+    assert "cwe_id" not in smb  # an open port is not a weakness type
+
+
 def test_output_passes_analyzer_validation(tmp_path: Path, scope: AuthorizedScope) -> None:
     result = analyze_data(parse_nmap_xml(write_xml(tmp_path, NMAP_XML), scope))
     assert result.summary["total_findings"] == 4

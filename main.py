@@ -50,6 +50,20 @@ def print_results(result: AnalysisResult) -> None:
         print(f"{rank}. [{vuln.severity.name.title():<8}] {vuln.title}  (score {vuln.risk_score})")
         print(f"   ID: {vuln.id} | Asset: {vuln.affected_asset}")
         print(f"   {vuln.description}")
+        details = " | ".join(
+            part
+            for part in (
+                f"Confidence: {vuln.confidence}" if vuln.confidence else "",
+                vuln.cwe_id,
+            )
+            if part
+        )
+        if details:
+            print(f"   {details}")
+        if vuln.evidence:
+            print(f"   Evidence: {vuln.evidence}")
+        if vuln.recommendation:
+            print(f"   Fix: {vuln.recommendation}")
 
     summary = result.summary
     print("\nSUMMARY")
