@@ -1,0 +1,84 @@
+{
+  "@programName": "ZAP",
+  "@version": "2.17.1",
+  "@generated": "Thu, 10 Dec 2026 17:10:00",
+  "site": [
+    {
+      "@name": "http://127.0.0.1:8000",
+      "@host": "127.0.0.1",
+      "@port": "8000",
+      "@ssl": "false",
+      "alerts": [
+        {
+          "pluginid": "40012",
+          "alertRef": "40012",
+          "alert": "Cross Site Scripting (Reflected)",
+          "name": "Cross Site Scripting (Reflected)",
+          "riskcode": "3",
+          "confidence": "2",
+          "riskdesc": "High (Medium)",
+          "desc": "<p>Cross-site Scripting (XSS) is an attack technique that involves echoing attacker-supplied code into a user's browser instance.</p>",
+          "instances": [
+            {
+              "uri": "http://127.0.0.1:8000/search?q=%22%3E%3Cscript%3Ealert%281%29%3B%3C%2Fscript%3E",
+              "method": "GET",
+              "param": "q",
+              "attack": "\"><script>alert(1);</script>",
+              "evidence": "\"><script>alert(1);</script>",
+              "otherinfo": ""
+            }
+          ],
+          "count": "1",
+          "solution": "<p>Validate all input and encode output for the context where it is displayed.</p>",
+          "otherinfo": "",
+          "reference": "<p>https://owasp.org/www-community/attacks/xss/</p>",
+          "cweid": "79",
+          "wascid": "8",
+          "sourceid": "1"
+        },
+        {
+          "pluginid": "10038",
+          "alertRef": "10038-1",
+          "alert": "Content Security Policy (CSP) Header Not Set",
+          "name": "Content Security Policy (CSP) Header Not Set",
+          "riskcode": "2",
+          "confidence": "3",
+          "riskdesc": "Medium (High)",
+          "desc": "<p>Content Security Policy (CSP) is an added layer of security that helps to detect and mitigate certain types of attacks.</p>",
+          "instances": [
+            { "uri": "http://127.0.0.1:8000", "method": "GET", "param": "", "attack": "", "evidence": "", "otherinfo": "" },
+            { "uri": "http://127.0.0.1:8000/about", "method": "GET", "param": "", "attack": "", "evidence": "", "otherinfo": "" },
+            { "uri": "http://127.0.0.1:8000/search?q=hello", "method": "GET", "param": "", "attack": "", "evidence": "", "otherinfo": "" }
+          ],
+          "count": "3",
+          "solution": "<p>Ensure that your web server sets the Content-Security-Policy header.</p>",
+          "otherinfo": "",
+          "reference": "<p>https://developer.mozilla.org/en-US/docs/Web/Security/CSP</p>",
+          "cweid": "693",
+          "wascid": "15",
+          "sourceid": "1"
+        },
+        {
+          "pluginid": "10054",
+          "alertRef": "10054-1",
+          "alert": "Cookie without SameSite Attribute",
+          "name": "Cookie without SameSite Attribute",
+          "riskcode": "1",
+          "confidence": "2",
+          "riskdesc": "Low (Medium)",
+          "desc": "<p>A cookie has been set without the SameSite attribute.</p>",
+          "instances": [
+            { "uri": "http://127.0.0.1:8000", "method": "GET", "param": "session", "attack": "", "evidence": "Set-Cookie: session", "otherinfo": "" }
+          ],
+          "count": "1",
+          "solution": "<p>Ensure that the SameSite attribute is set to either 'lax' or 'strict' for all cookies.</p>",
+          "otherinfo": "",
+          "reference": "<p>https://tools.ietf.org/html/draft-ietf-httpbis-cookie-same-site</p>",
+          "cweid": "1275",
+          "wascid": "13",
+          "sourceid": "1"
+        }
+      ]
+    }
+  ]
+}
