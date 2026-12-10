@@ -21,6 +21,8 @@ from enum import Enum
 from pathlib import Path
 from typing import Any
 
+from app.core.cwe import CweEntry, lookup as lookup_cwe
+
 logger = logging.getLogger(__name__)
 
 # Reports from untrusted sources can be huge; refuse anything above this size.
@@ -102,6 +104,15 @@ class Vulnerability:
         """Deterministic internal risk score derived from severity."""
         return self.severity.value
 
+    @property
+    def cwe_entry(self) -> CweEntry | None:
+        """Official CWE name and link from our local table (None if unknown).
+
+        Derived from `cwe_id`, never read from the input file, so a report
+        cannot supply its own (possibly misleading) CWE description.
+        """
+        return lookup_cwe(self.cwe_id) if self.cwe_id else None
+
     def to_dict(self) -> dict[str, Any]:
         """Convert to a plain dictionary that can be written as JSON.
 
@@ -119,6 +130,10 @@ class Vulnerability:
             value = getattr(self, name)
             if value:
                 data[name] = value
+        entry = self.cwe_entry
+        if entry:
+            data["cwe_name"] = entry.name
+            data["cwe_url"] = entry.url
         return data
 
 
