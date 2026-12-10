@@ -63,10 +63,27 @@ Overall risk level = the worst severity present.
   description says so.
 - Every finding states that an open port is not a confirmed vulnerability.
 
+## OWASP ZAP mapping
+
+- Input: ZAP "Traditional JSON Report".
+- One finding per alert type per site. ZAP lists every affected URL under the
+  alert; we show up to 5 example URLs and the total count.
+- The `id` is `ZAP-<alertRef>-<host>-<port>`. Repeated alerts are merged and
+  identical URL instances are counted once.
+- Severity: ZAP High, Medium, Low and Informational map to the same names.
+  ZAP has no Critical level.
+- Alerts with ZAP confidence "False Positive" are skipped.
+- The description includes ZAP's confidence, one evidence sample, the
+  recommended fix and the CWE number when ZAP provides them. (Phase 4 turns
+  these into separate fields.)
+
 ## Safety rules for input files
 
 - XML is parsed with `defusedxml` (blocks entity bombs and XXE).
+- ZAP HTML snippets lose their tags; control and invisible characters are removed.
+- Parsed text is plain text. Anything that displays it in a web page must escape it.
 - Text from scans (service names, banners) is reduced to printable ASCII and
   100 characters.
-- All hosts in an Nmap file must be in `authorized_assets.json`, otherwise the
+- All hosts in an Nmap file and all sites in a ZAP report must be in `authorized_assets.json`, otherwise the
   whole report is refused.
+  

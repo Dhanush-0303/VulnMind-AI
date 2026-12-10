@@ -17,7 +17,7 @@ and will only describe verified scan evidence.
 |---|---|---|
 | 1 | Analysis engine (JSON load, validation, scoring, summary) | Done |
 | 2 | Nmap XML parser and scope validation | Done |
-| 3 | OWASP ZAP parser | Planned |
+| 3 | OWASP ZAP parser and local practice site | Done |
 | 4 | CVE / CWE / CVSS intelligence | Planned |
 | 5 | AI security analyst | Planned |
 | 6+ | API, dashboard, PDF reports | Planned |
@@ -47,6 +47,9 @@ python main.py
 # Sample Nmap scan
 python main.py sample_reports\sample_nmap.xml
 
+# Sample OWASP ZAP report
+python main.py sample_reports\sample_zap.json
+
 # Machine-readable output
 python main.py sample_reports\sample_nmap.xml --json
 
@@ -62,7 +65,16 @@ nmap -sT -Pn -p 1-1024 --open -oX sample_reports\local_nmap_raw.xml 127.0.0.1
 python main.py sample_reports\local_nmap_raw.xml
 ```
 
-Files named `*_raw.xml` are ignored by Git because they contain details of your machine.
+Files named `*_raw.xml` and `*_raw.json` are ignored by Git because they contain details of your machine.
+
+### Scan the practice website with OWASP ZAP
+
+A deliberately weak demo site is included for safe practice. It listens only on
+`127.0.0.1`. See [docs/zap-demo-guide.md](docs/zap-demo-guide.md).
+
+```powershell
+python lab\demo_site.py
+```
 
 ## Authorized assets
 
@@ -100,7 +112,8 @@ python -m pytest -q
 app/
   core/       scope validation, logging
   engines/    analysis engine
-  parsers/    scanner output parsers (Nmap)
+  parsers/    scanner output parsers (Nmap, OWASP ZAP)
+lab/              deliberately weak local practice site
 sample_reports/   sample inputs
 tests/            pytest tests
 docs/             documentation
