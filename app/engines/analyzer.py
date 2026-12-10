@@ -297,7 +297,15 @@ def generate_summary(vulnerabilities: list[Vulnerability]) -> dict[str, Any]:
 def analyze_report(path: str | Path) -> AnalysisResult:
     """Run the full pipeline: load -> validate -> prioritize -> summarize."""
     logger.info("Analysis started for %r", str(path))
-    data = load_report(path)
+    return analyze_data(load_report(path))
+
+
+def analyze_data(data: Any) -> AnalysisResult:
+    """Validate, prioritize and summarize an already-loaded report dictionary.
+
+    Both JSON reports and parsed scanner output (such as Nmap) go through here,
+    so there is exactly one validation path for every data source.
+    """
     metadata, vulnerabilities = validate_report(data)
     ordered = prioritize(vulnerabilities)
     summary = generate_summary(ordered)

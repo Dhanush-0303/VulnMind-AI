@@ -13,3 +13,4 @@ __pycache__/
 .vscode/
 Thumbs.db
 logs/
+sample_reports/*_raw.xml

@@ -1,9 +1,10 @@
 """VulnMind AI - command line entry point.
 
 Usage:
-    python main.py                              # uses the sample report
-    python main.py path\\to\\your_report.json    # analyze another report
-    python main.py --json                       # machine-readable output
+    python main.py                               # uses the sample JSON report
+    python main.py report.json                   # analyze a JSON report
+    python main.py scan.xml                      # analyze an Nmap XML scan
+    python main.py scan.xml --json               # machine-readable output
 """
 
 from __future__ import annotations
@@ -15,7 +16,9 @@ import sys
 from pathlib import Path
 
 from app.core.logging_config import setup_logging
-from app.engines.analyzer import AnalysisResult, AnalyzerError, analyze_report
+from app.core.scope import DEFAULT_SCOPE_FILE, AuthorizedScope, ScopeError
+from app.engines.analyzer import AnalysisResult, AnalyzerError, analyze_data, analyze_report
+from app.parsers.nmap_parser import parse_nmap_xml
 
 PROJECT_ROOT = Path(__file__).resolve().parent
 DEFAULT_REPORT = PROJECT_ROOT / "sample_reports" / "sample_scan.json"
@@ -57,14 +60,26 @@ def print_json(result: AnalysisResult) -> None:
     print(json.dumps(result.to_dict(), indent=2))
 
 
-def main(argv: list[str] | None = None, log_dir: Path = LOG_DIR) -> int:
+def run_analysis(report: str, scope_file: Path) -> AnalysisResult:
+    """Pick the right loader for the file type and analyze it."""
+    if Path(report).suffix.lower() == ".xml":
+        scope = AuthorizedScope.from_file(scope_file)
+        return analyze_data(parse_nmap_xml(report, scope))
+    return analyze_report(report)
+
+
+def main(
+    argv: list[str] | None = None,
+    log_dir: Path = LOG_DIR,
+    scope_file: Path = DEFAULT_SCOPE_FILE,
+) -> int:
     """Parse arguments, run the analysis, return a process exit code."""
     parser = argparse.ArgumentParser(description="VulnMind AI analysis engine")
     parser.add_argument(
         "report",
         nargs="?",
         default=str(DEFAULT_REPORT),
-        help="Path to a JSON vulnerability report (default: sample report)",
+        help="Path to a JSON report or an Nmap XML scan (default: sample report)",
     )
     parser.add_argument(
         "--json",
@@ -76,8 +91,8 @@ def main(argv: list[str] | None = None, log_dir: Path = LOG_DIR) -> int:
     setup_logging(log_dir)
 
     try:
-        result = analyze_report(args.report)
-    except AnalyzerError as exc:
+        result = run_analysis(args.report, scope_file)
+    except (AnalyzerError, ScopeError) as exc:
         logger.error("Analysis failed: %s", exc)
         print(f"ERROR: {exc}", file=sys.stderr)
         return 1
@@ -91,3 +106,4 @@ def main(argv: list[str] | None = None, log_dir: Path = LOG_DIR) -> int:
 
 if __name__ == "__main__":
     sys.exit(main())
+    
