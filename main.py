@@ -56,6 +56,7 @@ def print_results(result: AnalysisResult) -> None:
             part
             for part in (
                 f"Confidence: {vuln.confidence}" if vuln.confidence else "",
+                f"CVSS: {vuln.cvss_score} ({vuln.cvss_rating})" if vuln.cvss_score is not None else "",
                 cwe_text,
             )
             if part

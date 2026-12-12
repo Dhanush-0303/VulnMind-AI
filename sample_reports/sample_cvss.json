@@ -1,0 +1,40 @@
+{
+  "scan_metadata": {
+    "target": "demo.example.local",
+    "scan_date": "2026-12-10",
+    "scanner": "Simulated sample data"
+  },
+  "vulnerabilities": [
+    {
+      "id": "VM-101",
+      "title": "SQL Injection in login form",
+      "severity": "Critical",
+      "description": "The username parameter appears to be injectable.",
+      "affected_asset": "demo.example.local/login",
+      "confidence": "High",
+      "evidence": "Single quote in 'username' caused a database error message.",
+      "cwe_id": "CWE-89",
+      "cvss_vector": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H",
+      "recommendation": "Use parameterized queries for all database access."
+    },
+    {
+      "id": "VM-102",
+      "title": "Reflected cross-site scripting in search",
+      "severity": "Medium",
+      "description": "The q parameter is echoed without output encoding.",
+      "affected_asset": "demo.example.local/search",
+      "confidence": "Medium",
+      "cwe_id": "79",
+      "cvss_score": 6.1,
+      "cvss_vector": "CVSS:3.1/AV:N/AC:L/PR:N/UI:R/S:C/C:L/I:L/A:N"
+    },
+    {
+      "id": "VM-103",
+      "title": "Server version disclosed",
+      "severity": "Low",
+      "description": "The Server header reveals the software version.",
+      "affected_asset": "demo.example.local",
+      "cwe_id": "CWE-497"
+    }
+  ]
+}

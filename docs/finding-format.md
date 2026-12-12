@@ -1,6 +1,6 @@
 # Finding format
 
-Every data source (JSON report, Nmap XML, later OWASP ZAP) is converted into the
+Every data source (JSON report, Nmap XML, OWASP ZAP JSON) is converted into the
 same dictionary and validated by one function, `analyze_data()` in
 `app/engines/analyzer.py`.
 
@@ -36,6 +36,26 @@ same dictionary and validated by one function, `analyze_data()` in
 | `affected_asset` | Required text |
 | all text | Not empty, at most 5000 characters |
 | file | At most 5 MB; `.json` or `.xml` |
+
+## Optional fields
+
+A finding is valid without any of these. Blank or `null` means "not provided".
+
+| Field | Rule |
+|---|---|
+| `evidence` | Text, at most 5000 characters |
+| `confidence` | Low, Medium, High or Confirmed (case-insensitive) |
+| `cwe_id` | `79`, `CWE-79` or `cwe-79`; stored as `CWE-79` |
+| `recommendation` | Text, at most 5000 characters |
+| `cvss_score` | Number from 0.0 to 10.0 |
+| `cvss_vector` | CVSS v3.1 base vector, e.g. `CVSS:3.1/AV:N/AC:L/PR:N/UI:R/S:C/C:L/I:L/A:N` |
+
+Derived values (never read from the input file): `cwe_name` and `cwe_url` come
+from the local table in `app/core/cwe.py`; `cvss_rating` comes from the score.
+If both `cvss_score` and `cvss_vector` are given they must agree, otherwise the
+report is rejected. With only a vector, the score is calculated.
+
+CVSS is shown next to, and never mixed into, the internal severity below.
 
 ## Severity and scoring
 
@@ -73,9 +93,10 @@ Overall risk level = the worst severity present.
 - Severity: ZAP High, Medium, Low and Informational map to the same names.
   ZAP has no Critical level.
 - Alerts with ZAP confidence "False Positive" are skipped.
-- The description includes ZAP's confidence, one evidence sample, the
-  recommended fix and the CWE number when ZAP provides them. (Phase 4 turns
-  these into separate fields.)
+- ZAP's confidence, one evidence sample, the recommended fix and the CWE number
+  are stored in the separate optional fields (`confidence`, `evidence`,
+  `recommendation`, `cwe_id`). The description holds ZAP's explanation and the
+  affected URLs.
 
 ## Safety rules for input files
 

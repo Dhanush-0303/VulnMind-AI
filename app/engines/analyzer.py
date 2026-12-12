@@ -15,12 +15,14 @@ from __future__ import annotations
 
 import json
 import logging
+import math
 import re
 from dataclasses import dataclass, field
 from enum import Enum
 from pathlib import Path
 from typing import Any
 
+from app.core.cvss import CvssError, calculate_base_score, rating_from_score
 from app.core.cwe import CweEntry, lookup as lookup_cwe
 
 logger = logging.getLogger(__name__)
@@ -98,6 +100,14 @@ class Vulnerability:
     confidence: str = ""  # Low, Medium, High or Confirmed
     cwe_id: str = ""  # normalized, for example "CWE-79"
     recommendation: str = ""
+    # Optional CVSS data. Kept separate from the internal severity scale.
+    cvss_score: float | None = None  # 0.0 - 10.0
+    cvss_vector: str = ""  # CVSS v3.1 base vector
+
+    @property
+    def cvss_rating(self) -> str:
+        """Official CVSS band (None/Low/Medium/High/Critical); '' if no score."""
+        return rating_from_score(self.cvss_score) if self.cvss_score is not None else ""
 
     @property
     def risk_score(self) -> int:
@@ -134,6 +144,11 @@ class Vulnerability:
         if entry:
             data["cwe_name"] = entry.name
             data["cwe_url"] = entry.url
+        if self.cvss_score is not None:
+            data["cvss_score"] = self.cvss_score
+            data["cvss_rating"] = self.cvss_rating
+            if self.cvss_vector:
+                data["cvss_vector"] = self.cvss_vector
         return data
 
 
@@ -251,6 +266,43 @@ def _normalize_cwe(raw: str, index: int) -> str:
     return f"CWE-{int(match.group(1))}"
 
 
+def _parse_cvss(item: dict[str, Any], index: int) -> tuple[float | None, str]:
+    """Validate the optional cvss_score / cvss_vector pair.
+
+    * score only  -> used as given (0.0-10.0)
+    * vector only -> score is calculated from the vector
+    * both        -> must agree, otherwise the report is rejected
+    """
+    prefix = f"Vulnerability #{index}:"
+    raw_score = item.get("cvss_score")
+    vector = _optional_text(item, "cvss_vector", index)
+
+    score: float | None = None
+    if raw_score is not None and raw_score != "":
+        if isinstance(raw_score, bool) or not isinstance(raw_score, (int, float, str)):
+            raise ReportValidationError(f"{prefix} 'cvss_score' must be a number.")
+        try:
+            score = float(raw_score)
+        except ValueError:
+            raise ReportValidationError(f"{prefix} 'cvss_score' must be a number.") from None
+        if not math.isfinite(score) or not 0.0 <= score <= 10.0:
+            raise ReportValidationError(f"{prefix} 'cvss_score' must be between 0.0 and 10.0.")
+        score = round(score, 1)
+
+    if vector:
+        try:
+            calculated = calculate_base_score(vector)
+        except CvssError as exc:
+            raise ReportValidationError(f"{prefix} {exc}") from exc
+        if score is None:
+            score = calculated
+        elif score != calculated:
+            raise ReportValidationError(
+                f"{prefix} cvss_score {score} does not match its vector (calculated {calculated})."
+            )
+    return score, vector.strip()
+
+
 def validate_vulnerability(item: Any, index: int) -> Vulnerability:
     """Validate one raw vulnerability entry and convert it to a dataclass."""
     if not isinstance(item, dict):
@@ -263,6 +315,7 @@ def validate_vulnerability(item: Any, index: int) -> Vulnerability:
         )
 
     severity_raw = _clean_text(item["severity"], "severity", index)
+    cvss_score, cvss_vector = _parse_cvss(item, index)
     return Vulnerability(
         id=_clean_text(item["id"], "id", index),
         title=_clean_text(item["title"], "title", index),
@@ -273,6 +326,8 @@ def validate_vulnerability(item: Any, index: int) -> Vulnerability:
         confidence=_normalize_confidence(_optional_text(item, "confidence", index), index),
         cwe_id=_normalize_cwe(_optional_text(item, "cwe_id", index), index),
         recommendation=_optional_text(item, "recommendation", index),
+        cvss_score=cvss_score,
+        cvss_vector=cvss_vector,
     )
 
 
@@ -283,7 +338,8 @@ def validate_report(data: Any) -> tuple[dict[str, str], list[Vulnerability]]:
         {
           "scan_metadata": {"target": "...", "scan_date": "...", "scanner": "..."},
           "vulnerabilities": [ {id, title, severity, description, affected_asset,
-                                  optional: evidence, confidence, cwe_id, recommendation} ]
+                                  optional: evidence, confidence, cwe_id,
+                                  recommendation, cvss_score, cvss_vector} ]
         }
 
     Returns:

@@ -22,3 +22,14 @@ def test_sample_nmap_report() -> None:
     assert [v.title for v in result.vulnerabilities][0] == "Open port 23/tcp (telnet)"
     assert result.summary["overall_risk_level"] == "High"
     assert result.summary["total_risk_score"] == 7 + 4 + 1
+
+
+def test_sample_cvss_report() -> None:
+    result = analyze_report(SAMPLES / "sample_cvss.json")
+    first, second, third = result.vulnerabilities
+    assert (first.cvss_score, first.cvss_rating) == (9.8, "Critical")
+    assert (second.cvss_score, second.cvss_rating) == (6.1, "Medium")
+    assert third.cvss_score is None
+    assert first.cwe_entry is not None and "SQL Injection" in first.cwe_entry.name
+    assert result.summary["total_risk_score"] == 10 + 4 + 1
+    
