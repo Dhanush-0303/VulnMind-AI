@@ -16,7 +16,7 @@ import main as cli
 from app.engines import ai_analyst as ai
 from app.engines.analyzer import Vulnerability, analyze_data, validate_report
 
-SECRET = "AIza-TEST-SECRET-KEY"
+SECRET = "FAKE-TEST-KEY-123"
 
 
 # ---------- helpers ----------
