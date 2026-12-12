@@ -306,7 +306,54 @@ def test_request_is_built_safely(monkeypatch: pytest.MonkeyPatch) -> None:
     assert seen["body"]["systemInstruction"]["parts"][0]["text"] == "SYS"
     assert seen["body"]["generationConfig"]["responseMimeType"] == "application/json"
     assert "tools" not in seen["body"]  # no tools / code execution requested
-    assert seen["timeout"] == 60.0
+    assert seen["body"]["generationConfig"]["thinkingConfig"] == {"thinkingLevel": "low"}
+    assert seen["timeout"] == ai.DEFAULT_TIMEOUT_SECONDS
+
+
+def test_thinking_level_can_be_changed_or_disabled(monkeypatch: pytest.MonkeyPatch) -> None:
+    bodies: list[dict] = []
+
+    def fake(request: Any, timeout: float) -> FakeResponse:
+        bodies.append(json.loads(request.data))
+        return FakeResponse(gemini_reply("ok"))
+
+    monkeypatch.setattr(urllib.request, "urlopen", fake)
+    monkeypatch.setenv("GEMINI_THINKING_LEVEL", "HIGH")
+    make_provider().generate("s", "p")
+    monkeypatch.setenv("GEMINI_THINKING_LEVEL", "")
+    make_provider().generate("s", "p")
+    assert bodies[0]["generationConfig"]["thinkingConfig"] == {"thinkingLevel": "high"}
+    assert "thinkingConfig" not in bodies[1]["generationConfig"]
+
+
+def test_invalid_thinking_level_is_rejected(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("GEMINI_THINKING_LEVEL", "extreme")
+    with pytest.raises(ai.AiConfigError, match="THINKING"):
+        make_provider()
+
+
+def test_timeout_is_retried_once_then_succeeds(monkeypatch: pytest.MonkeyPatch) -> None:
+    replies: list[Any] = [TimeoutError("The read operation timed out"), FakeResponse(gemini_reply("ok"))]
+    sleeps: list[float] = []
+
+    def fake(request: Any, timeout: float) -> FakeResponse:
+        reply = replies.pop(0)
+        if isinstance(reply, Exception):
+            raise reply
+        return reply
+
+    monkeypatch.setattr(urllib.request, "urlopen", fake)
+    assert make_provider(retry_delay=5.0, sleep=sleeps.append).generate("s", "p") == "ok"
+    assert sleeps == [5.0]
+
+
+def test_timeout_twice_gives_up_with_clear_message(monkeypatch: pytest.MonkeyPatch) -> None:
+    def fake(request: Any, timeout: float) -> None:
+        raise TimeoutError("The read operation timed out")
+
+    monkeypatch.setattr(urllib.request, "urlopen", fake)
+    with pytest.raises(ai.AiProviderError, match="timed out"):
+        make_provider().generate("s", "p")
 
 
 def test_thought_parts_are_ignored(monkeypatch: pytest.MonkeyPatch) -> None:

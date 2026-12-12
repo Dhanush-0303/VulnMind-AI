@@ -50,6 +50,12 @@ DEFAULT_MIN_INTERVAL_SECONDS = 13.0
 DEFAULT_GEMINI_MODEL = "gemini-flash-latest"
 GEMINI_URL = "https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
 _MODEL_RE = re.compile(r"^[A-Za-z0-9._-]{1,64}$")
+# Gemini 3 models "think" before answering, which can take a long time. A low
+# thinking level is plenty for explaining a finding. GEMINI_THINKING_LEVEL can
+# change it; set it to an empty value to send no thinking setting at all.
+DEFAULT_THINKING_LEVEL = "low"
+THINKING_LEVELS = ("minimal", "low", "medium", "high")
+DEFAULT_TIMEOUT_SECONDS = 120.0
 
 # Identifiers and links the model may only repeat if they were in its input.
 _ID_RE = re.compile(r"\b(?:CVE-\d{4}-\d{4,7}|CWE-\d{1,5})\b", re.IGNORECASE)
@@ -295,7 +301,7 @@ class GeminiProvider:
         self,
         api_key: str | None = None,
         model: str | None = None,
-        timeout: float = 60.0,
+        timeout: float = DEFAULT_TIMEOUT_SECONDS,
         max_retries: int = 1,
         retry_delay: float = 15.0,
         sleep: Callable[[float], None] = time.sleep,
@@ -309,6 +315,10 @@ class GeminiProvider:
         chosen = (model or os.environ.get("GEMINI_MODEL", "") or DEFAULT_GEMINI_MODEL).strip()
         if not _MODEL_RE.match(chosen):
             raise AiConfigError("GEMINI_MODEL contains invalid characters.")
+        level = os.environ.get("GEMINI_THINKING_LEVEL", DEFAULT_THINKING_LEVEL).strip().lower()
+        if level and level not in THINKING_LEVELS:
+            raise AiConfigError(f"GEMINI_THINKING_LEVEL must be one of: {', '.join(THINKING_LEVELS)} (or empty).")
+        self.thinking_level = level
         self._key = key
         self.model = chosen
         self.timeout = timeout
@@ -341,7 +351,11 @@ class GeminiProvider:
                 pass
             raise _http_error(exc.code, self._scrub(str(detail))) from None
         except (urllib.error.URLError, TimeoutError, OSError) as exc:
-            raise AiProviderError(f"Could not reach the Gemini API: {self._scrub(str(exc))}") from None
+            reason = exc.reason if isinstance(exc, urllib.error.URLError) else exc
+            message = f"Could not reach the Gemini API: {self._scrub(str(exc))}"
+            if isinstance(reason, TimeoutError):  # slow answer: worth one more try
+                raise _RetryableProviderError(message) from None
+            raise AiProviderError(message) from None
         if len(raw) > MAX_RESPONSE_BYTES:
             raise AiProviderError("Gemini response was unexpectedly large.")
         try:
@@ -351,14 +365,17 @@ class GeminiProvider:
 
     def generate(self, system_instruction: str, prompt: str) -> str:
         """Send one prompt and return the model's text answer."""
+        config: dict[str, Any] = {
+            "responseMimeType": "application/json",
+            "maxOutputTokens": 2048,
+        }
+        if self.thinking_level:
+            config["thinkingConfig"] = {"thinkingLevel": self.thinking_level}
         body = json.dumps(
             {
                 "systemInstruction": {"parts": [{"text": system_instruction}]},
                 "contents": [{"role": "user", "parts": [{"text": prompt}]}],
-                "generationConfig": {
-                    "responseMimeType": "application/json",
-                    "maxOutputTokens": 2048,
-                },
+                "generationConfig": config,
             }
         ).encode("utf-8")
 
