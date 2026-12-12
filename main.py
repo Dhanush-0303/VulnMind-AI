@@ -20,7 +20,7 @@ import sys
 from pathlib import Path
 
 from app.core.logging_config import setup_logging
-from app.core.scope import DEFAULT_SCOPE_FILE, AuthorizedScope, ScopeError
+from app.core.scope import DEFAULT_SCOPE_FILE, ScopeError
 from app.engines.ai_analyst import (
     DEFAULT_AI_LIMIT,
     MAX_AI_LIMIT,
@@ -28,15 +28,8 @@ from app.engines.ai_analyst import (
     create_provider,
     explain_findings,
 )
-from app.engines.analyzer import (
-    AnalysisResult,
-    AnalyzerError,
-    analyze_data,
-    analyze_report,
-    load_report,
-)
-from app.parsers.nmap_parser import parse_nmap_xml
-from app.parsers.zap_parser import is_zap_report, parse_zap_data
+from app.engines.analyzer import AnalysisResult, AnalyzerError
+from app.engines.pipeline import run_analysis
 
 PROJECT_ROOT = Path(__file__).resolve().parent
 DEFAULT_REPORT = PROJECT_ROOT / "sample_reports" / "sample_scan.json"
@@ -153,21 +146,6 @@ def _ai_limit(value: str) -> int:
     if not 1 <= number <= MAX_AI_LIMIT:
         raise argparse.ArgumentTypeError(f"must be between 1 and {MAX_AI_LIMIT}")
     return number
-
-
-def run_analysis(report: str, scope_file: Path) -> AnalysisResult:
-    """Pick the right loader for the file type and analyze it."""
-    suffix = Path(report).suffix.lower()
-    if suffix == ".xml":
-        scope = AuthorizedScope.from_file(scope_file)
-        return analyze_data(parse_nmap_xml(report, scope))
-    if suffix == ".json":
-        data = load_report(report)
-        if is_zap_report(data):  # ZAP reports need parsing; our own format does not
-            data = parse_zap_data(data, AuthorizedScope.from_file(scope_file))
-        logger.info("Analysis started for %r", str(report))
-        return analyze_data(data)
-    return analyze_report(report)  # raises a clear error for other file types
 
 
 def main(

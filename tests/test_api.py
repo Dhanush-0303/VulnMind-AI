@@ -1,0 +1,221 @@
+"""Tests for the web API. No network, no AI, no real server needed."""
+
+from __future__ import annotations
+
+import json
+import logging
+from pathlib import Path
+
+import pytest
+from fastapi.testclient import TestClient
+
+from app.api import main as api
+from app.api.main import create_app
+from app.core.scope import DEFAULT_SCOPE_FILE
+from app.engines.pipeline import run_analysis
+
+KEY = "test-key-0123456789"
+SAMPLES = Path(__file__).resolve().parent.parent / "sample_reports"
+HEADERS = {"X-API-Key": KEY}
+
+
+def make_client(**kwargs: object) -> TestClient:
+    kwargs.setdefault("api_key", KEY)
+    return TestClient(create_app(**kwargs), raise_server_exceptions=False)  # type: ignore[arg-type]
+
+
+@pytest.fixture()
+def client() -> TestClient:
+    return make_client()
+
+
+def upload(client: TestClient, name: str, content: bytes, headers: dict | None = HEADERS):
+    return client.post("/analyze", headers=headers or {}, files={"file": (name, content, "application/octet-stream")})
+
+
+def sample(name: str) -> bytes:
+    return (SAMPLES / name).read_bytes()
+
+
+# ---------- health ----------
+def test_health_is_open_and_has_safe_headers(client: TestClient) -> None:
+    response = client.get("/health")
+    assert response.status_code == 200 and response.json()["status"] == "ok"
+    assert response.headers["x-content-type-options"] == "nosniff"
+    assert response.headers["cache-control"] == "no-store"
+
+
+def test_interactive_docs_are_disabled(client: TestClient) -> None:
+    for path in ("/docs", "/redoc", "/openapi.json"):
+        assert client.get(path, headers=HEADERS).status_code == 404
+
+
+# ---------- authentication ----------
+def test_missing_or_wrong_key_is_401(client: TestClient) -> None:
+    assert upload(client, "r.json", b"{}", headers=None).status_code == 401
+    assert upload(client, "r.json", b"{}", headers={"X-API-Key": "wrong-key-0123456789"}).status_code == 401
+    assert upload(client, "r.json", b"{}", headers={"X-API-Key": ""}).status_code == 401
+
+
+def test_unknown_paths_do_not_reveal_themselves_without_a_key(client: TestClient) -> None:
+    assert client.get("/admin").status_code == 401
+    assert client.get("/admin", headers=HEADERS).status_code == 404
+
+
+def test_server_without_key_refuses_everything_protected(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("VULNMIND_API_KEY", raising=False)
+    client = TestClient(create_app())
+    assert client.get("/health").status_code == 200
+    assert upload(client, "r.json", b"{}").status_code == 503
+    assert upload(client, "r.json", b"{}", headers={"X-API-Key": ""}).status_code == 503
+
+
+def test_key_from_environment(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("VULNMIND_API_KEY", "env-key-0123456789")
+    client = TestClient(create_app())
+    assert upload(client, "s.json", sample("sample_scan.json"), headers={"X-API-Key": "env-key-0123456789"}).status_code == 200
+
+
+def test_short_key_is_rejected_at_startup() -> None:
+    with pytest.raises(ValueError, match="at least"):
+        create_app(api_key="short")
+
+
+def test_failed_login_is_audited(client: TestClient, caplog: pytest.LogCaptureFixture) -> None:
+    with caplog.at_level(logging.INFO, logger="vulnmind.audit"):
+        upload(client, "r.json", b"{}", headers=None)
+    assert "auth failed" in caplog.text
+
+
+# ---------- successful analysis ----------
+@pytest.mark.parametrize(
+    "name, score",
+    [("sample_scan.json", 15), ("sample_cvss.json", 15), ("sample_nmap.xml", 12), ("sample_zap.json", 12)],
+)
+def test_sample_reports_are_analyzed(client: TestClient, name: str, score: int) -> None:
+    response = upload(client, name, sample(name))
+    assert response.status_code == 200
+    body = response.json()
+    assert body["summary"]["total_risk_score"] == score
+    assert "ai_explanations" not in body  # the API never sends data to an AI
+
+
+def test_api_result_matches_command_line_result(client: TestClient) -> None:
+    expected = run_analysis(SAMPLES / "sample_cvss.json", DEFAULT_SCOPE_FILE).to_dict()
+    assert upload(client, "sample_cvss.json", sample("sample_cvss.json")).json() == expected
+
+
+def test_client_filename_is_never_used(client: TestClient) -> None:
+    response = upload(client, "../../etc/evil.JSON", sample("sample_scan.json"))
+    assert response.status_code == 200
+
+
+def test_success_is_audited_without_the_file_name(client: TestClient, caplog: pytest.LogCaptureFixture) -> None:
+    with caplog.at_level(logging.INFO, logger="vulnmind.audit"):
+        upload(client, "secret-client-name.json", sample("sample_scan.json"))
+    assert "api analyze ok" in caplog.text and "secret-client-name" not in caplog.text
+
+
+# ---------- bad uploads ----------
+@pytest.mark.parametrize("name", ["r.txt", "r.exe", "r.json.exe", "noextension"])
+def test_wrong_file_types_are_415(client: TestClient, name: str) -> None:
+    assert upload(client, name, b"{}").status_code == 415
+
+
+def test_empty_file_is_400(client: TestClient) -> None:
+    assert upload(client, "r.json", b"").status_code == 400
+
+
+def test_missing_file_field_is_422(client: TestClient) -> None:
+    assert client.post("/analyze", headers=HEADERS, files={"other": ("r.json", b"{}")}).status_code == 422
+
+
+def test_invalid_report_gives_422_without_server_paths(client: TestClient) -> None:
+    response = upload(client, "r.json", b"{not json")
+    assert response.status_code == 422
+    text = response.text.lower()
+    assert "invalid json" in text and "vulnmind_" not in text and "/tmp" not in text and "\\temp" not in text
+
+
+def test_xml_entity_bomb_is_rejected(client: TestClient) -> None:
+    bomb = b'<?xml version="1.0"?><!DOCTYPE x [<!ENTITY a "aaaa"><!ENTITY b "&a;&a;&a;&a;">]><nmaprun>&b;</nmaprun>'
+    assert upload(client, "scan.xml", bomb).status_code == 422
+
+
+def test_oversized_declared_upload_is_413_before_reading() -> None:
+    client = make_client(max_upload_bytes=1000)
+    assert upload(client, "r.json", b"x" * (1000 + api.MULTIPART_OVERHEAD_BYTES + 10)).status_code == 413
+
+
+def test_oversized_file_inside_the_allowance_is_413_by_the_handler() -> None:
+    client = make_client(max_upload_bytes=1000)
+    assert upload(client, "r.json", b"x" * 1500).status_code == 413
+
+
+def test_file_exactly_at_the_limit_is_read() -> None:
+    client = make_client(max_upload_bytes=10)
+    assert upload(client, "r.json", b"{}").status_code == 422  # read fine, rejected as an invalid report
+
+
+def test_post_without_content_length_is_411(client: TestClient) -> None:
+    def body():
+        yield b"--x\r\n"
+
+    response = client.post("/analyze", headers={**HEADERS, "Content-Type": "multipart/form-data; boundary=x"}, content=body())
+    assert response.status_code == 411
+
+
+# ---------- scope ----------
+def test_out_of_scope_nmap_report_is_403(tmp_path: Path) -> None:
+    scope = tmp_path / "scope.json"
+    scope.write_text(json.dumps({"authorized_assets": ["10.9.9.9"]}), encoding="utf-8")
+    client = make_client(scope_file=scope)
+    response = upload(client, "sample_nmap.xml", sample("sample_nmap.xml"))
+    assert response.status_code == 403 and "authorized" in response.text.lower()
+
+
+def test_out_of_scope_zap_report_is_403_and_audited(tmp_path: Path, caplog: pytest.LogCaptureFixture) -> None:
+    scope = tmp_path / "scope.json"
+    scope.write_text(json.dumps({"authorized_assets": ["10.9.9.9"]}), encoding="utf-8")
+    client = make_client(scope_file=scope)
+    with caplog.at_level(logging.INFO, logger="vulnmind.audit"):
+        response = upload(client, "sample_zap.json", sample("sample_zap.json"))
+    assert response.status_code == 403
+    assert "out of scope" in caplog.text
+
+
+def test_broken_scope_file_is_a_generic_500_without_paths(tmp_path: Path) -> None:
+    client = make_client(scope_file=tmp_path / "missing_scope.json")
+    response = upload(client, "sample_nmap.xml", sample("sample_nmap.xml"))
+    assert response.status_code == 500
+    assert "missing_scope" not in response.text and str(tmp_path) not in response.text
+
+
+# ---------- unexpected errors ----------
+def test_unexpected_error_hides_details(monkeypatch: pytest.MonkeyPatch, client: TestClient) -> None:
+    def boom(*args: object, **kwargs: object) -> None:
+        raise RuntimeError("secret internal detail /etc/passwd")
+
+    monkeypatch.setattr(api, "run_analysis", boom)
+    response = upload(client, "s.json", sample("sample_scan.json"))
+    assert response.status_code == 500
+    assert response.json() == {"detail": "Internal server error."}
+
+
+# ---------- server entry point ----------
+def test_server_entry_point_writes_audit_trail_to_log_file(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("VULNMIND_API_KEY", KEY)
+    try:
+        client = TestClient(api.create_server_app(log_dir=tmp_path / "logs"))
+        assert upload(client, "s.json", sample("sample_scan.json")).status_code == 200
+        upload(client, "s.json", b"{}", headers=None)
+        for handler in logging.getLogger().handlers:
+            handler.flush()
+        log_text = (tmp_path / "logs" / "vulnmind.log").read_text(encoding="utf-8")
+        assert "api analyze ok" in log_text and "api auth failed" in log_text
+    finally:  # do not leave a handler pointing at a temporary folder
+        for handler in list(logging.getLogger().handlers):
+            if getattr(handler, "_vulnmind", False):
+                logging.getLogger().removeHandler(handler)
+                handler.close()
+                
