@@ -32,6 +32,9 @@ MAX_REPORT_SIZE_BYTES: int = 5 * 1024 * 1024  # 5 MB
 MAX_TEXT_LENGTH: int = 5000
 # Optional fields: a finding is valid without them.
 CONFIDENCE_LEVELS: tuple[str, ...] = ("Low", "Medium", "High", "Confirmed")
+# Used only to order findings of the same severity. A finding with no stated
+# confidence ranks below one explicitly rated Low: evidenced findings come first.
+CONFIDENCE_RANK: dict[str, int] = {"": 0, "Low": 1, "Medium": 2, "High": 3, "Confirmed": 4}
 _CWE_RE = re.compile(r"^(?:CWE-)?(\d{1,5})$", re.IGNORECASE)
 REQUIRED_FIELDS: tuple[str, ...] = (
     "id",
@@ -110,6 +113,15 @@ class Vulnerability:
         return rating_from_score(self.cvss_score) if self.cvss_score is not None else ""
 
     @property
+    def needs_review(self) -> bool:
+        """True for a Critical/High finding whose confidence is explicitly Low.
+
+        A serious claim with weak evidence is exactly where a false positive
+        costs the most time, so a human should check it first.
+        """
+        return self.severity in (Severity.CRITICAL, Severity.HIGH) and self.confidence == "Low"
+
+    @property
     def risk_score(self) -> int:
         """Deterministic internal risk score derived from severity."""
         return self.severity.value
@@ -140,6 +152,8 @@ class Vulnerability:
             value = getattr(self, name)
             if value:
                 data[name] = value
+        if self.needs_review:
+            data["needs_manual_review"] = True
         entry = self.cwe_entry
         if entry:
             data["cwe_name"] = entry.name
@@ -380,11 +394,25 @@ def validate_report(data: Any) -> tuple[dict[str, str], list[Vulnerability]]:
 # Step 3: prioritization
 # --------------------------------------------------------------------------
 def prioritize(vulnerabilities: list[Vulnerability]) -> list[Vulnerability]:
-    """Sort findings: highest risk score first, then alphabetically by title.
+    """Sort findings, most important first.
+
+    Order of rules (each one only breaks ties left by the previous one):
+        1. Internal severity score (Critical ... Info). This always wins.
+        2. Confidence (Confirmed, High, Medium, Low, not stated).
+        3. CVSS score, highest first (findings without CVSS come last).
+        4. Title, alphabetically, so the order is always repeatable.
 
     Returns a new list; the input list is not modified.
     """
-    return sorted(vulnerabilities, key=lambda v: (-v.risk_score, v.title.lower()))
+    return sorted(
+        vulnerabilities,
+        key=lambda v: (
+            -v.risk_score,
+            -CONFIDENCE_RANK[v.confidence],
+            -(v.cvss_score if v.cvss_score is not None else -1.0),
+            v.title.lower(),
+        ),
+    )
 
 
 # --------------------------------------------------------------------------
@@ -407,6 +435,7 @@ def generate_summary(vulnerabilities: list[Vulnerability]) -> dict[str, Any]:
     total_score = sum(v.risk_score for v in vulnerabilities)
     level = overall_risk_level(vulnerabilities)
     total = len(vulnerabilities)
+    review_count = sum(1 for v in vulnerabilities if v.needs_review)
 
     if total == 0:
         text = "No vulnerabilities were reported."
@@ -423,6 +452,7 @@ def generate_summary(vulnerabilities: list[Vulnerability]) -> dict[str, Any]:
         "severity_counts": counts,
         "total_risk_score": total_score,
         "overall_risk_level": level,
+        "needs_manual_review": review_count,
         "text": text,
     }
 

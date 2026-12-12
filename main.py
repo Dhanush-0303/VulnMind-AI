@@ -6,6 +6,7 @@ Usage:
     python main.py scan.xml                      # analyze an Nmap XML scan
     python main.py zap_report.json               # analyze an OWASP ZAP JSON report
     python main.py scan.xml --json               # machine-readable output
+    python main.py report.json --full            # do not shorten long text
 """
 
 from __future__ import annotations
@@ -32,12 +33,25 @@ PROJECT_ROOT = Path(__file__).resolve().parent
 DEFAULT_REPORT = PROJECT_ROOT / "sample_reports" / "sample_scan.json"
 LOG_DIR = PROJECT_ROOT / "logs"
 LINE = "=" * 64
+MAX_DESCRIPTION_CHARS = 300
+MAX_EVIDENCE_CHARS = 200
 
 logger = logging.getLogger(__name__)
 
 
-def print_results(result: AnalysisResult) -> None:
-    """Print the analysis to the terminal in a readable format."""
+def shorten(text: str, limit: int) -> str:
+    """Cut long text at a word boundary and add ' ...' (JSON output is never cut)."""
+    if len(text) <= limit:
+        return text
+    cut = text[:limit].rsplit(" ", 1)[0].rstrip(" ,.;:")
+    return f"{cut} ..."
+
+
+def print_results(result: AnalysisResult, full: bool = False) -> None:
+    """Print the analysis to the terminal in a readable format.
+
+    Long descriptions and evidence are shortened unless `full` is True.
+    """
     print(LINE)
     print("VULNMIND AI - VULNERABILITY ANALYSIS REPORT")
     print(LINE)
@@ -49,7 +63,9 @@ def print_results(result: AnalysisResult) -> None:
     for rank, vuln in enumerate(result.vulnerabilities, start=1):
         print(f"{rank}. [{vuln.severity.name.title():<8}] {vuln.title}  (score {vuln.risk_score})")
         print(f"   ID: {vuln.id} | Asset: {vuln.affected_asset}")
-        print(f"   {vuln.description}")
+        print(f"   {vuln.description if full else shorten(vuln.description, MAX_DESCRIPTION_CHARS)}")
+        if vuln.needs_review:
+            print(f"   >> MANUAL REVIEW RECOMMENDED: {vuln.severity.name.title()} severity but Low confidence.")
         entry = vuln.cwe_entry
         cwe_text = f"{vuln.cwe_id}: {entry.name}" if entry else vuln.cwe_id
         details = " | ".join(
@@ -66,7 +82,7 @@ def print_results(result: AnalysisResult) -> None:
         if entry:
             print(f"   Reference: {entry.url}")
         if vuln.evidence:
-            print(f"   Evidence: {vuln.evidence}")
+            print(f"   Evidence: {vuln.evidence if full else shorten(vuln.evidence, MAX_EVIDENCE_CHARS)}")
         if vuln.recommendation:
             print(f"   Fix: {vuln.recommendation}")
 
@@ -77,6 +93,8 @@ def print_results(result: AnalysisResult) -> None:
         print(f"{name:<9}: {count}")
     print(f"Total risk score   : {summary['total_risk_score']}")
     print(f"Overall risk level : {summary['overall_risk_level']}")
+    if summary["needs_manual_review"]:
+        print(f"Needs manual review: {summary['needs_manual_review']}")
     print(f"\n{summary['text']}")
     print("\nNote: scores are internal prioritization values, not CVSS.")
     print(LINE)
@@ -120,6 +138,11 @@ def main(
         action="store_true",
         help="Print results as JSON instead of the formatted report",
     )
+    parser.add_argument(
+        "--full",
+        action="store_true",
+        help="Show complete descriptions and evidence in the terminal report",
+    )
     args = parser.parse_args(argv)
 
     setup_logging(log_dir)
@@ -134,7 +157,7 @@ def main(
     if args.json:
         print_json(result)
     else:
-        print_results(result)
+        print_results(result, full=args.full)
     return 0
 
 
