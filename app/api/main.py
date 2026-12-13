@@ -56,6 +56,15 @@ ALLOWED_SUFFIXES = (".json", ".xml")
 PUBLIC_PATHS = frozenset({"/health"})
 MULTIPART_OVERHEAD_BYTES = 64 * 1024  # room for the form headers around the file
 MAX_PAGE_SIZE = 100
+# Sent with every response, including errors and /health. Browsers only honour
+# Strict-Transport-Security over HTTPS, but sending it costs nothing.
+SECURITY_HEADERS = {
+    "Strict-Transport-Security": "max-age=31536000; includeSubDomains",
+    "Content-Security-Policy": "default-src 'none'; frame-ancestors 'none'",
+    "Referrer-Policy": "no-referrer",
+    "X-Frame-Options": "DENY",
+    "Permissions-Policy": "camera=(), microphone=(), geolocation=()",
+}
 
 logger = logging.getLogger(__name__)
 audit = logging.getLogger("vulnmind.audit")
@@ -160,6 +169,8 @@ def create_app(
         response = denied if denied is not None else await call_next(request)
         response.headers["X-Content-Type-Options"] = "nosniff"
         response.headers["Cache-Control"] = "no-store"
+        for name, value in SECURITY_HEADERS.items():
+            response.headers[name] = value
         return response
 
     @app.exception_handler(Exception)

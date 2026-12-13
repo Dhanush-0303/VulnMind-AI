@@ -16,3 +16,4 @@ logs/
 sample_reports/*_raw.xml
 sample_reports/*_raw.json
 data/
+certs/
