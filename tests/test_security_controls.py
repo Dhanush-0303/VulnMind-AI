@@ -26,6 +26,7 @@ PROTECTED_REQUESTS = [
     ("GET", f"/analyses/{ZERO_ID}"),
     ("GET", f"/analyses/{ZERO_ID}/report.pdf"),
     ("GET", f"/compare?baseline={ZERO_ID}&current={'1' * 32}"),
+    ("GET", f"/reports/combined.pdf?ids={ZERO_ID}&ids={'1' * 32}"),
     ("DELETE", f"/analyses/{ZERO_ID}"),
     ("POST", "/analyze"),
 ]

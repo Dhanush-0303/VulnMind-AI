@@ -49,7 +49,7 @@ from app.core.storage import ANALYSIS_ID_PATTERN, DEFAULT_DB_PATH, AnalysisStore
 from app.engines.analyzer import MAX_REPORT_SIZE_BYTES, AnalyzerError
 from app.engines.compare import compare_analyses
 from app.engines.pipeline import run_analysis
-from app.reports.pdf_report import build_pdf
+from app.reports.pdf_report import build_combined_pdf, build_pdf
 
 API_VERSION = "0.2.0"
 LOG_DIR = Path(__file__).resolve().parents[2] / "logs"
@@ -64,6 +64,7 @@ DASHBOARD_CSP = (
 )
 MULTIPART_OVERHEAD_BYTES = 64 * 1024  # room for the form headers around the file
 MAX_PAGE_SIZE = 100
+MAX_COMBINED_REPORTS = 10
 # Sent with every response, including errors and /health. Browsers only honour
 # Strict-Transport-Security over HTTPS, but sending it costs nothing.
 SECURITY_HEADERS = {
@@ -299,6 +300,29 @@ def create_app(
             "api compare user=%s baseline=%s current=%s", _user_name(request), baseline, current
         )
         return result
+
+    @app.get("/reports/combined.pdf")
+    def combined_report(request: Request, ids: list[str] = Query(...)) -> Response:
+        """One PDF covering 2 to 10 of the caller's saved analyses."""
+        unique = list(dict.fromkeys(ids))  # drop repeats, keep the order chosen
+        if not 2 <= len(unique) <= MAX_COMBINED_REPORTS:
+            raise HTTPException(422, f"Choose between 2 and {MAX_COMBINED_REPORTS} different analyses.")
+        if any(not ANALYSIS_ID_PATTERN.match(analysis_id) for analysis_id in unique):
+            raise HTTPException(422, "Invalid analysis id.")
+        owner_id = _owner(request)
+        records = []
+        for analysis_id in unique:
+            record = store.get_analysis(analysis_id, owner_id)
+            if record is None:
+                raise HTTPException(404, "Analysis not found.")
+            records.append(record)
+        pdf = build_combined_pdf(records)
+        audit.info("api combined report user=%s count=%d", _user_name(request), len(records))
+        return Response(
+            content=pdf,
+            media_type="application/pdf",
+            headers={"Content-Disposition": 'attachment; filename="vulnmind-combined-report.pdf"'},
+        )
 
     @app.get("/analyses/{analysis_id}/report.pdf")
     def analysis_report(analysis_id: str, request: Request) -> Response:

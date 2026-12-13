@@ -250,6 +250,26 @@ async function downloadPdf() {
   saveBlob(await response.blob(), `analysis-${record.analysis_id}.pdf`);
 }
 
+async function downloadCombined() {
+  const baseline = $("baseline").value;
+  const current = $("current").value;
+  if (!baseline || !current) throw new Error("Pick two analyses first.");
+  if (baseline === current) throw new Error("Choose two different analyses.");
+  const query = `ids=${encodeURIComponent(baseline)}&ids=${encodeURIComponent(current)}`;
+  const response = await fetch(`/reports/combined.pdf?${query}`, {
+    headers: { "X-API-Key": state.apiKey },
+    cache: "no-store",
+  });
+  if (response.status === 401) {
+    state.apiKey = "";
+    throw new Error("The key was rejected. Enter it again.");
+  }
+  if (!response.ok) {
+    throw new Error(`The combined PDF could not be created (${response.status}).`);
+  }
+  saveBlob(await response.blob(), "vulnmind-combined-report.pdf");
+}
+
 async function deleteCurrent() {
   const record = state.current;
   if (!record) return;
@@ -282,6 +302,7 @@ $("refresh").addEventListener("click", () => {
 
 $("download").addEventListener("click", downloadCurrent);
 $("download-pdf").addEventListener("click", () => downloadPdf().catch(reportError));
+$("combined-pdf").addEventListener("click", () => downloadCombined().catch(reportError));
 $("delete").addEventListener("click", () => deleteCurrent().catch(reportError));
 $("compare").addEventListener("click", () => runCompare().catch(reportError));
 
