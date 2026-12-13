@@ -1,121 +1,103 @@
 # VulnMind AI
 
-AI-assisted vulnerability assessment platform (early development).
+An authorized, defensive vulnerability-analysis tool. It reads scan results
+(Nmap XML, OWASP ZAP JSON, or its own JSON format), checks that every target is
+one you are allowed to test, ranks the findings, and can ask an AI model to
+explain them. Results are stored per user and shown in a dashboard or a PDF.
 
-VulnMind AI reads vulnerability scan results, validates them, ranks the findings
-by risk and produces a security summary. Detection and scoring are
-**deterministic**. AI-generated explanations (planned) will be kept separate
-and will only describe verified scan evidence.
+**Use it only on systems you own or have written permission to test.**
+It analyzes scan results you provide. It does not scan, exploit or run commands.
 
-> **Authorized use only.** Scan only systems you own or have explicit written
-> permission to test. The tool refuses any target that is not listed in
-> `authorized_assets.json`.
+## What it does
 
-## Status
+- Parses Nmap XML, ZAP JSON and VulnMind JSON through one validation path.
+- Refuses reports for targets that are not in `authorized_assets.json`.
+- Ranks findings with an internal score (Critical 10, High 7, Medium 4, Low 1, Info 0).
+  This is not CVSS. CWE names and CVSS 3.1 scores are shown when a report supplies them.
+- Optional AI explanations (Gemini) that only see finding text, never asset names,
+  and are checked so they cannot invent CVE, CWE or URL references.
+- A web API with per-user keys, rate limits, saved history, and PDF reports.
+- A read-only dashboard at `/dashboard`.
 
-| Phase | Feature | State |
-|---|---|---|
-| 1 | Analysis engine (JSON load, validation, scoring, summary) | Done |
-| 2 | Nmap XML parser and scope validation | Done |
-| 3 | OWASP ZAP parser and local practice site | Done |
-| 4 | CVE / CWE / CVSS intelligence | Planned |
-| 5 | AI security analyst | Planned |
-| 6+ | API, dashboard, PDF reports | Planned |
-
-## Requirements
-
-- Python 3.12 or newer
-- Windows, Linux or macOS
-- [Nmap](https://nmap.org/download) (only to create your own scans)
-
-## Setup (Windows PowerShell)
+## Setup (Windows, PowerShell)
 
 ```powershell
-git clone https://github.com/Dhanush-0303/VulnMind-AI.git
-cd VulnMind-AI
+cd C:\Projects\VulnMind-AI
 python -m venv .venv
 .\.venv\Scripts\Activate.ps1
 pip install -r requirements.txt
-```
-
-## Usage
-
-```powershell
-# Built-in sample JSON report
-python main.py
-
-# Sample Nmap scan
-python main.py sample_reports\sample_nmap.xml
-
-# Sample OWASP ZAP report
-python main.py sample_reports\sample_zap.json
-
-# Machine-readable output
-python main.py sample_reports\sample_nmap.xml --json
-
-# Check whether a target is authorized
-python -m app.core.scope 127.0.0.1
-```
-
-### Scan your own machine with Nmap
-
-```powershell
-python -m app.core.scope 127.0.0.1
-nmap -sT -Pn -p 1-1024 --open -oX sample_reports\local_nmap_raw.xml 127.0.0.1
-python main.py sample_reports\local_nmap_raw.xml
-```
-
-Files named `*_raw.xml` and `*_raw.json` are ignored by Git because they contain details of your machine.
-
-### Scan the practice website with OWASP ZAP
-
-A deliberately weak demo site is included for safe practice. It listens only on
-`127.0.0.1`. See [docs/zap-demo-guide.md](docs/zap-demo-guide.md).
-
-```powershell
-python lab\demo_site.py
-```
-
-## Authorized assets
-
-Edit `authorized_assets.json` to list what you may scan (IPs, CIDR ranges up to
-`/16`, or exact hostnames):
-
-```json
-{ "authorized_assets": ["127.0.0.1", "192.168.56.0/24"] }
-```
-
-Every allow/deny decision is written to `logs/vulnmind.log`.
-
-## Severity scale (internal, not CVSS)
-
-| Severity | Score |
-|---|---|
-| Critical | 10 |
-| High | 7 |
-| Medium | 4 |
-| Low | 1 |
-| Info | 0 |
-
-An open port is reported as an *exposure to review*, never as a confirmed
-vulnerability. See [docs/finding-format.md](docs/finding-format.md).
-
-## Tests
-
-```powershell
 python -m pytest -q
 ```
 
-## Project layout
+Python 3.12 or newer. For development tools (`pip-audit`):
+`pip install -r requirements-dev.txt`.
 
+## Command line
+
+```powershell
+python main.py                              # sample report
+python main.py sample_reports\sample_cvss.json
+python main.py scan.xml --json              # machine-readable
+python main.py report.json --ai             # AI explanations (needs GEMINI_API_KEY)
 ```
-app/
-  core/       scope validation, logging
-  engines/    analysis engine
-  parsers/    scanner output parsers (Nmap, OWASP ZAP)
-lab/              deliberately weak local practice site
-sample_reports/   sample inputs
-tests/            pytest tests
-docs/             documentation
-main.py           command-line entry point
+
+Set the AI key in your environment only, never in a file:
+`$env:GEMINI_API_KEY = "..."`. Without `--ai` nothing leaves your machine.
+
+## Web API and dashboard
+
+1. Create a user (the key is shown once):
+   `python manage_users.py create alice`
+2. Make a local certificate (once, valid 30 days): `python make_dev_cert.py`
+3. Start the server:
+
+```powershell
+python -m uvicorn app.api.main:create_server_app --factory --host 127.0.0.1 --port 8443 --ssl-keyfile certs\localhost.key --ssl-certfile certs\localhost.crt --no-server-header
 ```
+
+4. Open `https://127.0.0.1:8443/dashboard`, accept the local certificate warning,
+   and enter your key.
+
+| Route | Purpose |
+|---|---|
+| `GET /health` | open status check |
+| `POST /analyze` | upload `.json` or `.xml`, analyze and save |
+| `GET /analyses` | list your saved analyses |
+| `GET /analyses/{id}` | one saved analysis |
+| `GET /analyses/{id}/report.pdf` | PDF report |
+| `DELETE /analyses/{id}` | delete an analysis |
+
+All routes except `/health` and the dashboard files need an `X-API-Key` header.
+
+User management: `python manage_users.py list | rotate NAME | revoke NAME`.
+
+## Security summary
+
+- Deny-by-default scope check; no DNS lookups; wide ranges rejected.
+- Untrusted input: 5 MB cap, safe XML parsing (no entity expansion), text limits,
+  control-character stripping, deeply nested JSON refused.
+- API keys are stored only as SHA-256 hashes; each user sees only their own data.
+- Rate limits per user and per address; failed-key attempts are blocked for a minute.
+- Security headers on every response; interactive API docs are disabled.
+- The dashboard inserts report text as plain text only and keeps the key in memory.
+- The AI cannot run commands; its output is validated and kept separate from results.
+- Audit log in `logs\vulnmind.log` (never contains keys or file names).
+- Dependencies are audited with `pip-audit`; see `docs/SECURITY_CHECKS.md`.
+
+## Known limits
+
+- Rate-limit counts reset on restart; keys have no expiry.
+- The certificate is self-signed and for local use only.
+- One process and one SQLite connection; not built for heavy load.
+- Open ports are exposures to review, not confirmed vulnerabilities.
+
+## Deployment checklist (before anyone else uses it)
+
+- [ ] Replace the self-signed certificate with one from a trusted authority.
+- [ ] Put the server behind a reverse proxy and keep it off the public internet
+      unless users need it.
+- [ ] Rotate any key that has appeared in a screenshot, recording or chat.
+- [ ] Run `pip-audit -r requirements.txt` and `python -m pytest -q`; both must be clean.
+- [ ] Back up `data\vulnmind.db`; it holds scan results, so protect it.
+- [ ] Confirm `data/`, `logs/`, `certs/` and `.env` are not in Git.
+- [ ] Review `authorized_assets.json` so it lists only systems you may test.
