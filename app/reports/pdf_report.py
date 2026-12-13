@@ -16,7 +16,7 @@ from reportlab.lib.pagesizes import A4
 from reportlab.lib.styles import ParagraphStyle, getSampleStyleSheet
 from reportlab.lib.units import mm
 from reportlab.platypus import Paragraph, SimpleDocTemplate, Spacer, Table, TableStyle
-
+from reportlab.pdfgen import canvas as rl_canvas
 MAX_FIELD_CHARS = 2000
 SEVERITY_ORDER = ("Critical", "High", "Medium", "Low", "Info")
 
@@ -36,6 +36,39 @@ def _severity_name(value: Any) -> str:
         return str(value.get("name", ""))
     return str(value or "")
 
+FOOTER_NOTE = "Confidential: contains scan results. Share only with people authorized for these targets."
+
+
+class _NumberedCanvas(rl_canvas.Canvas):
+    """Canvas that writes 'Page X of Y' and a confidentiality note on every page.
+
+    The total page count is only known at the end, so each page is held back
+    until save(), then drawn with the final count.
+    """
+
+    def __init__(self, *args: Any, **kwargs: Any) -> None:
+        super().__init__(*args, **kwargs)
+        self._held_pages: list[dict[str, Any]] = []
+
+    def showPage(self) -> None:
+        self._held_pages.append(dict(self.__dict__))
+        self._startPage()
+
+    def save(self) -> None:
+        total = len(self._held_pages)
+        for state in self._held_pages:
+            self.__dict__.update(state)
+            self._draw_footer(total)
+            super().showPage()
+        super().save()
+
+    def _draw_footer(self, total: int) -> None:
+        self.saveState()
+        self.setFont("Helvetica", 8)
+        self.setFillGray(0.4)
+        self.drawString(20 * mm, 12 * mm, FOOTER_NOTE)
+        self.drawRightString(A4[0] - 20 * mm, 12 * mm, f"Page {self._pageNumber} of {total}")
+        self.restoreState()
 
 def build_pdf(record: dict[str, Any]) -> bytes:
     """Render one saved analysis (as returned by AnalysisStore.get_analysis) to PDF bytes."""
@@ -111,5 +144,5 @@ def build_pdf(record: dict[str, Any]) -> bytes:
 
     buffer = BytesIO()
     document = SimpleDocTemplate(buffer, pagesize=A4, title="VulnMind AI report", author="VulnMind AI")
-    document.build(story)
+    document.build(story, canvasmaker=_NumberedCanvas)
     return buffer.getvalue()
