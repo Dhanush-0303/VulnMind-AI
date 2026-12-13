@@ -17,16 +17,18 @@ from app.engines.pipeline import run_analysis
 KEY = "test-key-0123456789"
 SAMPLES = Path(__file__).resolve().parent.parent / "sample_reports"
 HEADERS = {"X-API-Key": KEY}
+META_KEYS = ("analysis_id", "created_at", "source_type")
 
 
-def make_client(**kwargs: object) -> TestClient:
+def make_client(tmp_path: Path, **kwargs: object) -> TestClient:
     kwargs.setdefault("api_key", KEY)
+    kwargs.setdefault("db_path", tmp_path / "history.db")
     return TestClient(create_app(**kwargs), raise_server_exceptions=False)  # type: ignore[arg-type]
 
 
 @pytest.fixture()
-def client() -> TestClient:
-    return make_client()
+def client(tmp_path: Path) -> TestClient:
+    return make_client(tmp_path)
 
 
 def upload(client: TestClient, name: str, content: bytes, headers: dict | None = HEADERS):
@@ -62,23 +64,24 @@ def test_unknown_paths_do_not_reveal_themselves_without_a_key(client: TestClient
     assert client.get("/admin", headers=HEADERS).status_code == 404
 
 
-def test_server_without_key_refuses_everything_protected(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_server_without_key_refuses_everything_protected(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv("VULNMIND_API_KEY", raising=False)
-    client = TestClient(create_app())
+    client = TestClient(create_app(db_path=tmp_path / "history.db"))
     assert client.get("/health").status_code == 200
     assert upload(client, "r.json", b"{}").status_code == 503
-    assert upload(client, "r.json", b"{}", headers={"X-API-Key": ""}).status_code == 503
+    assert client.get("/analyses", headers={"X-API-Key": ""}).status_code == 503
 
 
-def test_key_from_environment(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_key_from_environment(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("VULNMIND_API_KEY", "env-key-0123456789")
-    client = TestClient(create_app())
-    assert upload(client, "s.json", sample("sample_scan.json"), headers={"X-API-Key": "env-key-0123456789"}).status_code == 200
+    client = TestClient(create_app(db_path=tmp_path / "history.db"))
+    response = upload(client, "s.json", sample("sample_scan.json"), headers={"X-API-Key": "env-key-0123456789"})
+    assert response.status_code == 200
 
 
-def test_short_key_is_rejected_at_startup() -> None:
+def test_short_key_is_rejected_at_startup(tmp_path: Path) -> None:
     with pytest.raises(ValueError, match="at least"):
-        create_app(api_key="short")
+        create_app(api_key="short", db_path=tmp_path / "history.db")
 
 
 def test_failed_login_is_audited(client: TestClient, caplog: pytest.LogCaptureFixture) -> None:
@@ -92,17 +95,25 @@ def test_failed_login_is_audited(client: TestClient, caplog: pytest.LogCaptureFi
     "name, score",
     [("sample_scan.json", 15), ("sample_cvss.json", 15), ("sample_nmap.xml", 12), ("sample_zap.json", 12)],
 )
-def test_sample_reports_are_analyzed(client: TestClient, name: str, score: int) -> None:
+def test_sample_reports_are_analyzed_and_saved(client: TestClient, name: str, score: int) -> None:
     response = upload(client, name, sample(name))
     assert response.status_code == 200
     body = response.json()
     assert body["summary"]["total_risk_score"] == score
+    assert ANALYSIS_ID_PATTERN_OK(body["analysis_id"])
     assert "ai_explanations" not in body  # the API never sends data to an AI
+
+
+def ANALYSIS_ID_PATTERN_OK(value: str) -> bool:
+    return len(value) == 32 and all(ch in "0123456789abcdef" for ch in value)
 
 
 def test_api_result_matches_command_line_result(client: TestClient) -> None:
     expected = run_analysis(SAMPLES / "sample_cvss.json", DEFAULT_SCOPE_FILE).to_dict()
-    assert upload(client, "sample_cvss.json", sample("sample_cvss.json")).json() == expected
+    body = upload(client, "sample_cvss.json", sample("sample_cvss.json")).json()
+    for key in META_KEYS:
+        body.pop(key)
+    assert body == expected
 
 
 def test_client_filename_is_never_used(client: TestClient) -> None:
@@ -137,23 +148,28 @@ def test_invalid_report_gives_422_without_server_paths(client: TestClient) -> No
     assert "invalid json" in text and "vulnmind_" not in text and "/tmp" not in text and "\\temp" not in text
 
 
+def test_failed_analysis_is_not_saved(client: TestClient) -> None:
+    upload(client, "r.json", b"{not json")
+    assert client.get("/analyses", headers=HEADERS).json()["total"] == 0
+
+
 def test_xml_entity_bomb_is_rejected(client: TestClient) -> None:
     bomb = b'<?xml version="1.0"?><!DOCTYPE x [<!ENTITY a "aaaa"><!ENTITY b "&a;&a;&a;&a;">]><nmaprun>&b;</nmaprun>'
     assert upload(client, "scan.xml", bomb).status_code == 422
 
 
-def test_oversized_declared_upload_is_413_before_reading() -> None:
-    client = make_client(max_upload_bytes=1000)
+def test_oversized_declared_upload_is_413_before_reading(tmp_path: Path) -> None:
+    client = make_client(tmp_path, max_upload_bytes=1000)
     assert upload(client, "r.json", b"x" * (1000 + api.MULTIPART_OVERHEAD_BYTES + 10)).status_code == 413
 
 
-def test_oversized_file_inside_the_allowance_is_413_by_the_handler() -> None:
-    client = make_client(max_upload_bytes=1000)
+def test_oversized_file_inside_the_allowance_is_413_by_the_handler(tmp_path: Path) -> None:
+    client = make_client(tmp_path, max_upload_bytes=1000)
     assert upload(client, "r.json", b"x" * 1500).status_code == 413
 
 
-def test_file_exactly_at_the_limit_is_read() -> None:
-    client = make_client(max_upload_bytes=10)
+def test_file_exactly_at_the_limit_is_read(tmp_path: Path) -> None:
+    client = make_client(tmp_path, max_upload_bytes=10)
     assert upload(client, "r.json", b"{}").status_code == 422  # read fine, rejected as an invalid report
 
 
@@ -169,7 +185,7 @@ def test_post_without_content_length_is_411(client: TestClient) -> None:
 def test_out_of_scope_nmap_report_is_403(tmp_path: Path) -> None:
     scope = tmp_path / "scope.json"
     scope.write_text(json.dumps({"authorized_assets": ["10.9.9.9"]}), encoding="utf-8")
-    client = make_client(scope_file=scope)
+    client = make_client(tmp_path, scope_file=scope)
     response = upload(client, "sample_nmap.xml", sample("sample_nmap.xml"))
     assert response.status_code == 403 and "authorized" in response.text.lower()
 
@@ -177,7 +193,7 @@ def test_out_of_scope_nmap_report_is_403(tmp_path: Path) -> None:
 def test_out_of_scope_zap_report_is_403_and_audited(tmp_path: Path, caplog: pytest.LogCaptureFixture) -> None:
     scope = tmp_path / "scope.json"
     scope.write_text(json.dumps({"authorized_assets": ["10.9.9.9"]}), encoding="utf-8")
-    client = make_client(scope_file=scope)
+    client = make_client(tmp_path, scope_file=scope)
     with caplog.at_level(logging.INFO, logger="vulnmind.audit"):
         response = upload(client, "sample_zap.json", sample("sample_zap.json"))
     assert response.status_code == 403
@@ -185,7 +201,7 @@ def test_out_of_scope_zap_report_is_403_and_audited(tmp_path: Path, caplog: pyte
 
 
 def test_broken_scope_file_is_a_generic_500_without_paths(tmp_path: Path) -> None:
-    client = make_client(scope_file=tmp_path / "missing_scope.json")
+    client = make_client(tmp_path, scope_file=tmp_path / "missing_scope.json")
     response = upload(client, "sample_nmap.xml", sample("sample_nmap.xml"))
     assert response.status_code == 500
     assert "missing_scope" not in response.text and str(tmp_path) not in response.text
@@ -202,11 +218,62 @@ def test_unexpected_error_hides_details(monkeypatch: pytest.MonkeyPatch, client:
     assert response.json() == {"detail": "Internal server error."}
 
 
+# ---------- saved history ----------
+def test_saved_analysis_is_listed_and_fetched(client: TestClient) -> None:
+    saved = upload(client, "sample_cvss.json", sample("sample_cvss.json")).json()
+    listing = client.get("/analyses", headers=HEADERS).json()
+    assert listing["total"] == 1
+    item = listing["items"][0]
+    assert item["analysis_id"] == saved["analysis_id"]
+    assert item["overall_risk_level"] == "Critical" and item["total_risk_score"] == 15
+    fetched = client.get(f"/analyses/{saved['analysis_id']}", headers=HEADERS)
+    assert fetched.status_code == 200
+    assert fetched.json() == saved
+
+
+def test_list_is_newest_first(client: TestClient) -> None:
+    first = upload(client, "sample_scan.json", sample("sample_scan.json")).json()["analysis_id"]
+    second = upload(client, "sample_cvss.json", sample("sample_cvss.json")).json()["analysis_id"]
+    items = client.get("/analyses", headers=HEADERS).json()["items"]
+    assert [item["analysis_id"] for item in items] == [second, first]
+
+
+def test_delete_removes_the_analysis(client: TestClient) -> None:
+    analysis_id = upload(client, "sample_scan.json", sample("sample_scan.json")).json()["analysis_id"]
+    assert client.delete(f"/analyses/{analysis_id}", headers=HEADERS).status_code == 204
+    assert client.get(f"/analyses/{analysis_id}", headers=HEADERS).status_code == 404
+    assert client.delete(f"/analyses/{analysis_id}", headers=HEADERS).status_code == 404
+
+
+def test_unknown_or_malformed_ids_are_404(client: TestClient) -> None:
+    assert client.get(f"/analyses/{'0' * 32}", headers=HEADERS).status_code == 404
+    assert client.get("/analyses/not-an-id", headers=HEADERS).status_code == 404
+    assert client.delete("/analyses/not-an-id", headers=HEADERS).status_code == 404
+
+
+def test_history_endpoints_need_the_key(client: TestClient) -> None:
+    assert client.get("/analyses").status_code == 401
+    assert client.delete(f"/analyses/{'0' * 32}").status_code == 401
+
+
+def test_paging_limits_are_validated(client: TestClient) -> None:
+    assert client.get("/analyses?limit=0", headers=HEADERS).status_code == 422
+    assert client.get("/analyses?limit=101", headers=HEADERS).status_code == 422
+    assert client.get("/analyses?offset=-1", headers=HEADERS).status_code == 422
+
+
+def test_history_persists_across_restart(tmp_path: Path) -> None:
+    first = make_client(tmp_path)
+    analysis_id = upload(first, "sample_scan.json", sample("sample_scan.json")).json()["analysis_id"]
+    second = make_client(tmp_path)
+    assert second.get(f"/analyses/{analysis_id}", headers=HEADERS).status_code == 200
+
+
 # ---------- server entry point ----------
 def test_server_entry_point_writes_audit_trail_to_log_file(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("VULNMIND_API_KEY", KEY)
     try:
-        client = TestClient(api.create_server_app(log_dir=tmp_path / "logs"))
+        client = TestClient(api.create_server_app(log_dir=tmp_path / "logs", db_path=tmp_path / "history.db"))
         assert upload(client, "s.json", sample("sample_scan.json")).status_code == 200
         upload(client, "s.json", b"{}", headers=None)
         for handler in logging.getLogger().handlers:
