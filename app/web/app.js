@@ -39,8 +39,8 @@ async function api(path, options = {}) {
   return response.json();
 }
 
-// Every value from a report is inserted with textContent, never innerHTML,
-// so report text (for example a scanner's alert title) cannot run as HTML.
+// Every value from a report is inserted with textContent, so report text
+// (for example a scanner's alert title) cannot run as HTML.
 function cell(text, className) {
   const td = document.createElement("td");
   td.textContent = text === null || text === undefined ? "" : String(text);
@@ -69,6 +69,26 @@ function hideDetail() {
   $("findings").replaceChildren();
 }
 
+function clearCompare() {
+  $("compare-panel").hidden = true;
+  $("baseline").replaceChildren();
+  $("current").replaceChildren();
+  $("compare-meta").textContent = "";
+  $("compare-result").replaceChildren();
+}
+
+function fillSelect(select, items, selectedId) {
+  select.replaceChildren();
+  for (const item of items) {
+    const option = document.createElement("option");
+    option.value = item.analysis_id;
+    option.textContent =
+      `${item.created_at} · ${item.overall_risk_level} · ${item.total_findings} findings · ${item.analysis_id.slice(0, 8)}`;
+    select.append(option);
+  }
+  if (selectedId) select.value = selectedId;
+}
+
 async function loadList() {
   const data = await api("/analyses?limit=50");
   const rows = $("rows");
@@ -89,6 +109,14 @@ async function loadList() {
       cell(item.total_findings),
     );
     rows.append(row);
+  }
+
+  // The list is newest first: default to comparing the previous analysis with the latest.
+  clearCompare();
+  if (data.items.length >= 2) {
+    fillSelect($("baseline"), data.items, data.items[1].analysis_id);
+    fillSelect($("current"), data.items, data.items[0].analysis_id);
+    $("compare-panel").hidden = false;
   }
   setStatus(`${data.total} saved analyses. Showing ${data.items.length}.`);
 }
@@ -124,6 +152,67 @@ async function showDetail(id) {
     list.append(item);
   }
   $("detail").hidden = false;
+}
+
+const GROUPS = [
+  ["new", "New findings", "group-new"],
+  ["severity_changed", "Severity changed", "group-changed"],
+  ["fixed", "Fixed (no longer present)", "group-fixed"],
+  ["unchanged", "Unchanged", "group-unchanged"],
+];
+
+function describeFinding(key, item) {
+  const asset = item.affected_asset ? ` - ${item.affected_asset}` : "";
+  if (key === "severity_changed") {
+    return `${item.title}${asset}: ${item.severity_before} → ${item.severity_after}`;
+  }
+  const severity = item.severity ? `[${item.severity}] ` : "";
+  return `${severity}${item.title}${asset}`;
+}
+
+function formatChange(value) {
+  if (value === null || value === undefined) return "n/a";
+  return value > 0 ? `+${value}` : String(value);
+}
+
+async function runCompare() {
+  const baseline = $("baseline").value;
+  const current = $("current").value;
+  if (!baseline || !current) throw new Error("Pick two analyses to compare.");
+  if (baseline === current) throw new Error("Choose two different analyses.");
+
+  const data = await api(
+    `/compare?baseline=${encodeURIComponent(baseline)}&current=${encodeURIComponent(current)}`,
+  );
+  const s = data.summary;
+  $("compare-meta").textContent =
+    `New ${s.new} · Fixed ${s.fixed} · Unchanged ${s.unchanged} · Severity changed ${s.severity_changed} · ` +
+    `Risk score change ${formatChange(s.risk_score_change)}`;
+
+  const result = $("compare-result");
+  result.replaceChildren();
+  for (const [key, title, className] of GROUPS) {
+    const items = data[key] || [];
+    const group = document.createElement("div");
+    group.className = className;
+    const heading = document.createElement("h3");
+    heading.textContent = `${title} (${items.length})`;
+    group.append(heading);
+    if (items.length > 0) {
+      const list = document.createElement("ul");
+      for (const item of items) {
+        const line = document.createElement("li");
+        line.textContent = describeFinding(key, item);
+        list.append(line);
+      }
+      group.append(list);
+    }
+    result.append(group);
+  }
+  const rule = document.createElement("p");
+  rule.className = "subtle";
+  rule.textContent = data.matching_rule;
+  result.append(rule);
 }
 
 function saveBlob(blob, filename) {
@@ -194,11 +283,13 @@ $("refresh").addEventListener("click", () => {
 $("download").addEventListener("click", downloadCurrent);
 $("download-pdf").addEventListener("click", () => downloadPdf().catch(reportError));
 $("delete").addEventListener("click", () => deleteCurrent().catch(reportError));
+$("compare").addEventListener("click", () => runCompare().catch(reportError));
 
 $("forget").addEventListener("click", () => {
   state.apiKey = "";
   $("rows").replaceChildren();
   hideDetail();
+  clearCompare();
   setStatus("Key forgotten. Enter it again to load your analyses.");
 });
 

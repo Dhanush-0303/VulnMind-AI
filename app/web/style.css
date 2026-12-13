@@ -100,3 +100,20 @@ li { margin-bottom: 1rem; }
 .actions { display: flex; gap: .6rem; margin: .75rem 0 1rem; }
 button.danger { border-color: #6e3b3b; color: #ff7b72; }
 button.danger:hover { border-color: #ff7b72; }
+
+.compare-form { display: flex; gap: .6rem; align-items: center; flex-wrap: wrap; margin-bottom: .75rem; }
+select {
+  background: var(--panel);
+  color: var(--text);
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  padding: .4rem .5rem;
+  max-width: 360px;
+}
+select:focus-visible { border-color: var(--accent); outline: none; }
+#compare-result ul { padding-left: 1.2rem; }
+#compare-result li { margin-bottom: .4rem; }
+.group-new h3 { color: #ff7b72; }
+.group-changed h3 { color: #e3b341; }
+.group-fixed h3 { color: #7ee787; }
+.group-unchanged h3 { color: var(--muted); }

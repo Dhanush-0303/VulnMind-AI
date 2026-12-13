@@ -28,6 +28,19 @@
       </thead>
       <tbody id="rows"></tbody>
     </table>
+    <section id="compare-panel" hidden>
+      <h2>Compare two analyses</h2>
+      <div class="compare-form">
+        <label for="baseline">Baseline (older)</label>
+        <select id="baseline"></select>
+        <label for="current">Current (newer)</label>
+        <select id="current"></select>
+        <button type="button" id="compare">Compare</button>
+      </div>
+      <p id="compare-meta" class="subtle"></p>
+      <div id="compare-result"></div>
+    </section>
+
     <section id="detail" hidden>
       <h2 id="detail-title"></h2>
       <p id="detail-meta" class="subtle"></p>
