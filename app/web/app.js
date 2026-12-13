@@ -2,7 +2,7 @@
 
 // The key lives only in this variable. It is never written to browser storage,
 // so a page reload asks for it again.
-const state = { apiKey: "" };
+const state = { apiKey: "", current: null };
 
 const $ = (id) => document.getElementById(id);
 
@@ -16,8 +16,9 @@ function reportError(error) {
   setStatus(error.message, true);
 }
 
-async function api(path) {
+async function api(path, options = {}) {
   const response = await fetch(path, {
+    ...options,
     headers: { "X-API-Key": state.apiKey },
     cache: "no-store",
   });
@@ -28,9 +29,13 @@ async function api(path) {
   if (response.status === 429) {
     throw new Error("Too many requests. Wait a minute, then try again.");
   }
+  if (response.status === 404) {
+    throw new Error("That analysis no longer exists. Refresh the list.");
+  }
   if (!response.ok) {
     throw new Error(`The server returned an error (${response.status}).`);
   }
+  if (response.status === 204) return null;
   return response.json();
 }
 
@@ -59,6 +64,7 @@ function addField(parent, label, value) {
 }
 
 function hideDetail() {
+  state.current = null;
   $("detail").hidden = true;
   $("findings").replaceChildren();
 }
@@ -89,8 +95,9 @@ async function loadList() {
 
 async function showDetail(id) {
   const record = await api(`/analyses/${encodeURIComponent(id)}`);
-  $("detail-title").textContent = `Analysis ${record.analysis_id}`;
+  state.current = record;
   const summary = record.summary || {};
+  $("detail-title").textContent = `Analysis ${record.analysis_id}`;
   $("detail-meta").textContent =
     `${record.created_at} · ${record.source_type} · ${summary.overall_risk_level ?? "unknown"} · score ${summary.total_risk_score ?? "unknown"}`;
 
@@ -119,6 +126,29 @@ async function showDetail(id) {
   $("detail").hidden = false;
 }
 
+function downloadCurrent() {
+  const record = state.current;
+  if (!record) return;
+  const blob = new Blob([JSON.stringify(record, null, 2)], { type: "application/json" });
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = `analysis-${record.analysis_id}.json`;
+  document.body.append(link);
+  link.click();
+  link.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+async function deleteCurrent() {
+  const record = state.current;
+  if (!record) return;
+  if (!window.confirm("Delete this analysis? This cannot be undone.")) return;
+  await api(`/analyses/${encodeURIComponent(record.analysis_id)}`, { method: "DELETE" });
+  hideDetail();
+  await loadList();
+}
+
 $("key-form").addEventListener("submit", async (event) => {
   event.preventDefault();
   state.apiKey = $("api-key").value.trim();
@@ -139,6 +169,9 @@ $("refresh").addEventListener("click", () => {
   hideDetail();
   loadList().catch(reportError);
 });
+
+$("download").addEventListener("click", downloadCurrent);
+$("delete").addEventListener("click", () => deleteCurrent().catch(reportError));
 
 $("forget").addEventListener("click", () => {
   state.apiKey = "";

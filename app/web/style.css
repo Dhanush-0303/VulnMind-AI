@@ -96,3 +96,7 @@ section {
 
 li { margin-bottom: 1rem; }
 .label { color: var(--muted); }
+
+.actions { display: flex; gap: .6rem; margin: .75rem 0 1rem; }
+button.danger { border-color: #6e3b3b; color: #ff7b72; }
+button.danger:hover { border-color: #ff7b72; }
