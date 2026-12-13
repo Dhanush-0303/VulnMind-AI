@@ -15,4 +15,3 @@ Thumbs.db
 logs/
 sample_reports/*_raw.xml
 sample_reports/*_raw.json
-Add-Content .gitignore "data/"
