@@ -126,18 +126,39 @@ async function showDetail(id) {
   $("detail").hidden = false;
 }
 
-function downloadCurrent() {
-  const record = state.current;
-  if (!record) return;
-  const blob = new Blob([JSON.stringify(record, null, 2)], { type: "application/json" });
+function saveBlob(blob, filename) {
   const url = URL.createObjectURL(blob);
   const link = document.createElement("a");
   link.href = url;
-  link.download = `analysis-${record.analysis_id}.json`;
+  link.download = filename;
   document.body.append(link);
   link.click();
   link.remove();
   setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+function downloadCurrent() {
+  const record = state.current;
+  if (!record) return;
+  const blob = new Blob([JSON.stringify(record, null, 2)], { type: "application/json" });
+  saveBlob(blob, `analysis-${record.analysis_id}.json`);
+}
+
+async function downloadPdf() {
+  const record = state.current;
+  if (!record) return;
+  const response = await fetch(`/analyses/${encodeURIComponent(record.analysis_id)}/report.pdf`, {
+    headers: { "X-API-Key": state.apiKey },
+    cache: "no-store",
+  });
+  if (response.status === 401) {
+    state.apiKey = "";
+    throw new Error("The key was rejected. Enter it again.");
+  }
+  if (!response.ok) {
+    throw new Error(`The PDF could not be created (${response.status}).`);
+  }
+  saveBlob(await response.blob(), `analysis-${record.analysis_id}.pdf`);
 }
 
 async function deleteCurrent() {
@@ -171,6 +192,7 @@ $("refresh").addEventListener("click", () => {
 });
 
 $("download").addEventListener("click", downloadCurrent);
+$("download-pdf").addEventListener("click", () => downloadPdf().catch(reportError));
 $("delete").addEventListener("click", () => deleteCurrent().catch(reportError));
 
 $("forget").addEventListener("click", () => {

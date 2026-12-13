@@ -48,6 +48,7 @@ from app.core.scope import DEFAULT_SCOPE_FILE, ScopeConfigError, ScopeError
 from app.core.storage import ANALYSIS_ID_PATTERN, DEFAULT_DB_PATH, AnalysisStore
 from app.engines.analyzer import MAX_REPORT_SIZE_BYTES, AnalyzerError
 from app.engines.pipeline import run_analysis
+from app.reports.pdf_report import build_pdf
 
 API_VERSION = "0.2.0"
 LOG_DIR = Path(__file__).resolve().parents[2] / "logs"
@@ -277,6 +278,22 @@ def create_app(
         if record is None:
             raise HTTPException(404, "Analysis not found.")
         return record
+
+    @app.get("/analyses/{analysis_id}/report.pdf")
+    def analysis_report(analysis_id: str, request: Request) -> Response:
+        """A PDF report for one of the caller's saved analyses."""
+        record = None
+        if ANALYSIS_ID_PATTERN.match(analysis_id):
+            record = store.get_analysis(analysis_id, _owner(request))
+        if record is None:
+            raise HTTPException(404, "Analysis not found.")
+        pdf = build_pdf(record)
+        audit.info("api report generated user=%s id=%s", _user_name(request), analysis_id)
+        return Response(
+            content=pdf,
+            media_type="application/pdf",
+            headers={"Content-Disposition": f'attachment; filename="analysis-{analysis_id}.pdf"'},
+        )
 
     @app.delete("/analyses/{analysis_id}", status_code=204)
     def delete_analysis(analysis_id: str, request: Request) -> Response:
