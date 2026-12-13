@@ -179,6 +179,26 @@ class AnalysisStore:
         except sqlite3.Error as exc:
             raise StorageError("Could not revoke the user.") from exc
 
+
+    def rotate_user(self, name: str) -> str | None:
+        """Replace an active user's key. The old key stops working at once.
+
+        Returns the new key, or None if no active user has that name.
+        """
+        key = KEY_PREFIX + secrets.token_urlsafe(32)
+        try:
+            with self._lock, self._conn:
+                cursor = self._conn.execute(
+                    "UPDATE users SET key_hash = ? WHERE name = ? AND revoked_at IS NULL",
+                    (hash_key(key), name),
+                )
+                if cursor.rowcount == 0:
+                    return None
+        except sqlite3.Error as exc:
+            raise StorageError("Could not rotate the key.") from exc
+        return key
+    
+
     # ----- analyses (always scoped to one owner) -----
 
     def save(self, report: dict[str, Any], source_type: str, owner_id: int) -> dict[str, str]:
@@ -260,4 +280,3 @@ class AnalysisStore:
         """Close the database connection."""
         with self._lock:
             self._conn.close()
-            

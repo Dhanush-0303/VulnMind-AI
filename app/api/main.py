@@ -1,4 +1,4 @@
-"""VulnMind AI web API (Phase 6, Day 17).
+"""VulnMind AI web API (Phase 6, Day 18).
 
 Endpoints (every route except /health needs an X-API-Key header):
     GET    /health              open; tells you the service is running
@@ -12,6 +12,9 @@ Users and keys are managed with manage_users.py. Each user sees only their own h
 Safety rules built in:
     * Keys are checked against hashes in the database. No key, a wrong key or a
       revoked key gets a 401 before the body is read.
+    * Rate limits: each user has a request budget and a smaller upload budget per
+      minute. Addresses that keep sending bad keys are blocked for a minute.
+      Over-limit requests get 429 with a Retry-After header.
     * The upload size is checked before the file body is read, and capped.
     * Only .json and .xml are accepted. The client's file name is never used:
       the file is saved under a fixed name in a private temporary folder.
@@ -28,15 +31,19 @@ Run it:
 from __future__ import annotations
 
 import logging
+import math
 import tempfile
+import time
+from collections.abc import Callable
 from pathlib import Path
-from typing import Any, Awaitable, Callable
+from typing import Any, Awaitable
 
 from fastapi import FastAPI, File, HTTPException, Query, Request, UploadFile
 from fastapi.responses import JSONResponse, Response
 from starlette.concurrency import run_in_threadpool
 
 from app.core.logging_config import setup_logging
+from app.core.rate_limit import WINDOW_SECONDS, RateLimitSettings, SlidingWindowLimiter
 from app.core.scope import DEFAULT_SCOPE_FILE, ScopeConfigError, ScopeError
 from app.core.storage import ANALYSIS_ID_PATTERN, DEFAULT_DB_PATH, AnalysisStore
 from app.engines.analyzer import MAX_REPORT_SIZE_BYTES, AnalyzerError
@@ -44,6 +51,7 @@ from app.engines.pipeline import run_analysis
 
 API_VERSION = "0.2.0"
 LOG_DIR = Path(__file__).resolve().parents[2] / "logs"
+ANALYZE_PATH = "/analyze"
 ALLOWED_SUFFIXES = (".json", ".xml")
 PUBLIC_PATHS = frozenset({"/health"})
 MULTIPART_OVERHEAD_BYTES = 64 * 1024  # room for the form headers around the file
@@ -66,10 +74,20 @@ def _user_name(request: Request) -> str:
     return str(getattr(request.state, "user_name", "-"))
 
 
+def _too_many(wait_seconds: float, detail: str) -> JSONResponse:
+    return JSONResponse(
+        {"detail": detail},
+        status_code=429,
+        headers={"Retry-After": str(math.ceil(wait_seconds))},
+    )
+
+
 def create_app(
     scope_file: Path = DEFAULT_SCOPE_FILE,
     max_upload_bytes: int = MAX_REPORT_SIZE_BYTES,
     db_path: Path = DEFAULT_DB_PATH,
+    settings: RateLimitSettings = RateLimitSettings(),
+    clock: Callable[[], float] = time.monotonic,
 ) -> FastAPI:
     """Build the API.
 
@@ -77,40 +95,68 @@ def create_app(
         scope_file: the authorized-assets list used for Nmap and ZAP reports.
         max_upload_bytes: the largest report file accepted.
         db_path: the SQLite file holding users and the analysis history.
+        settings: how many requests, uploads and failed logins are allowed per minute.
+        clock: time source for the rate limits (tests pass a fake one).
 
     Raises:
         StorageError: if the database cannot be opened.
     """
     store = AnalysisStore(db_path)
+    requests_limiter = SlidingWindowLimiter(settings.requests_per_minute, WINDOW_SECONDS, clock)
+    uploads_limiter = SlidingWindowLimiter(settings.uploads_per_minute, WINDOW_SECONDS, clock)
+    failed_logins = SlidingWindowLimiter(settings.failed_logins_per_minute, WINDOW_SECONDS, clock)
 
     # The built-in interactive docs are switched off: they would be an extra open surface.
     app = FastAPI(title="VulnMind AI", version=API_VERSION, docs_url=None, redoc_url=None, openapi_url=None)
 
+    def _rate_limit(request: Request, user_name: str) -> Response | None:
+        """Apply the per-user budgets. Returns a 429 response, or None if the request may proceed."""
+        wait = requests_limiter.take(user_name)
+        if wait is not None:
+            audit.warning("api rate limited user=%s", user_name)
+            return _too_many(wait, "Too many requests. Slow down.")
+        if request.method == "POST" and request.url.path == ANALYZE_PATH:
+            wait = uploads_limiter.take(user_name)
+            if wait is not None:
+                audit.warning("api upload rate limited user=%s", user_name)
+                return _too_many(wait, "Too many uploads. Slow down.")
+        return None
+
     @app.middleware("http")
     async def guard(request: Request, call_next: Callable[[Request], Awaitable[Response]]) -> Response:
-        """Authenticate the key and check the declared size before any body is read."""
+        """Block abusive addresses, authenticate the key, apply rate limits and check
+        the declared size, all before any request body is read."""
         client, path = _client(request), request.url.path
         denied: Response | None = None
         if path not in PUBLIC_PATHS:
-            supplied = request.headers.get("x-api-key", "")
-            user = await run_in_threadpool(store.authenticate, supplied)
-            if user is None:
-                audit.warning("api auth failed client=%s method=%s", client, request.method)
-                denied = JSONResponse(
-                    {"detail": "Invalid or missing API key."},
-                    status_code=401,
-                    headers={"WWW-Authenticate": "ApiKey"},
-                )
+            blocked_for = failed_logins.wait_time(client)
+            if blocked_for is not None:
+                audit.warning("api login blocked client=%s", client)
+                denied = _too_many(blocked_for, "Too many failed key attempts. Try again later.")
             else:
-                request.state.user_id = user.user_id
-                request.state.user_name = user.name
-                if request.method == "POST":
-                    declared = request.headers.get("content-length")
-                    if declared is None or not declared.isdigit():
-                        denied = JSONResponse({"detail": "Content-Length header is required."}, status_code=411)
-                    elif int(declared) > max_upload_bytes + MULTIPART_OVERHEAD_BYTES:
-                        audit.warning("api upload too large client=%s user=%s declared=%s", client, user.name, declared)
-                        denied = JSONResponse({"detail": "Upload is too large."}, status_code=413)
+                supplied = request.headers.get("x-api-key", "")
+                user = await run_in_threadpool(store.authenticate, supplied)
+                if user is None:
+                    failed_logins.add(client)
+                    audit.warning("api auth failed client=%s method=%s", client, request.method)
+                    denied = JSONResponse(
+                        {"detail": "Invalid or missing API key."},
+                        status_code=401,
+                        headers={"WWW-Authenticate": "ApiKey"},
+                    )
+                else:
+                    request.state.user_id = user.user_id
+                    request.state.user_name = user.name
+                    denied = _rate_limit(request, user.name)
+                    if denied is None and request.method == "POST":
+                        declared = request.headers.get("content-length")
+                        if declared is None or not declared.isdigit():
+                            denied = JSONResponse({"detail": "Content-Length header is required."}, status_code=411)
+                        elif int(declared) > max_upload_bytes + MULTIPART_OVERHEAD_BYTES:
+                            audit.warning(
+                                "api upload too large client=%s user=%s declared=%s", client, user.name, declared
+                            )
+                            denied = JSONResponse({"detail": "Upload is too large."}, status_code=413)
         response = denied if denied is not None else await call_next(request)
         response.headers["X-Content-Type-Options"] = "nosniff"
         response.headers["Cache-Control"] = "no-store"
@@ -126,7 +172,7 @@ def create_app(
         """Open check that the service is running."""
         return {"status": "ok", "version": API_VERSION}
 
-    @app.post("/analyze")
+    @app.post(ANALYZE_PATH)
     def analyze(request: Request, file: UploadFile = File(...)) -> dict[str, Any]:
         """Analyze an uploaded report (no AI involved), save it for this user, and return it."""
         client, owner_id, user = _client(request), _owner(request), _user_name(request)
