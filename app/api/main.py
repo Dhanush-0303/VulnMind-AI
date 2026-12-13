@@ -47,6 +47,7 @@ from app.core.rate_limit import WINDOW_SECONDS, RateLimitSettings, SlidingWindow
 from app.core.scope import DEFAULT_SCOPE_FILE, ScopeConfigError, ScopeError
 from app.core.storage import ANALYSIS_ID_PATTERN, DEFAULT_DB_PATH, AnalysisStore
 from app.engines.analyzer import MAX_REPORT_SIZE_BYTES, AnalyzerError
+from app.engines.compare import compare_analyses
 from app.engines.pipeline import run_analysis
 from app.reports.pdf_report import build_pdf
 
@@ -278,6 +279,26 @@ def create_app(
         if record is None:
             raise HTTPException(404, "Analysis not found.")
         return record
+
+    @app.get("/compare")
+    def compare(
+        request: Request,
+        baseline: str = Query(..., pattern=r"^[0-9a-f]{32}$"),
+        current: str = Query(..., pattern=r"^[0-9a-f]{32}$"),
+    ) -> dict[str, Any]:
+        """What changed from the baseline analysis to the current one (both must be the caller's)."""
+        if baseline == current:
+            raise HTTPException(422, "Choose two different analyses.")
+        owner_id = _owner(request)
+        before = store.get_analysis(baseline, owner_id)
+        after = store.get_analysis(current, owner_id)
+        if before is None or after is None:
+            raise HTTPException(404, "Analysis not found.")
+        result = compare_analyses(before, after)
+        audit.info(
+            "api compare user=%s baseline=%s current=%s", _user_name(request), baseline, current
+        )
+        return result
 
     @app.get("/analyses/{analysis_id}/report.pdf")
     def analysis_report(analysis_id: str, request: Request) -> Response:
