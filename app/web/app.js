@@ -90,8 +90,9 @@ async function loadList() {
 async function showDetail(id) {
   const record = await api(`/analyses/${encodeURIComponent(id)}`);
   $("detail-title").textContent = `Analysis ${record.analysis_id}`;
+  const summary = record.summary || {};
   $("detail-meta").textContent =
-    `${record.created_at} · ${record.source_type} · ${record.overall_risk_level} · score ${record.total_risk_score}`;
+    `${record.created_at} · ${record.source_type} · ${summary.overall_risk_level ?? "unknown"} · score ${summary.total_risk_score ?? "unknown"}`;
 
   const list = $("findings");
   list.replaceChildren();
