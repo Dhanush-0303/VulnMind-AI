@@ -17,7 +17,9 @@ It analyzes scan results you provide. It does not scan, exploit or run commands.
 - Optional AI explanations (Gemini) that only see finding text, never asset names,
   and are checked so they cannot invent CVE, CWE or URL references.
 - A web API with per-user keys, rate limits, saved history, and PDF reports.
-- A read-only dashboard at `/dashboard`.
+- A dashboard at `/dashboard` for browsing, deleting and downloading your analyses.
+- Comparison of two saved analyses (new, fixed, unchanged and severity-changed findings).
+- One combined PDF for several analyses, with an overview and a section for each.
 
 ## Setup (Windows, PowerShell)
 
@@ -65,6 +67,8 @@ python -m uvicorn app.api.main:create_server_app --factory --host 127.0.0.1 --po
 | `GET /analyses` | list your saved analyses |
 | `GET /analyses/{id}` | one saved analysis |
 | `GET /analyses/{id}/report.pdf` | PDF report |
+| `GET /compare?baseline=ID&current=ID` | what changed between two of your analyses |
+| `GET /reports/combined.pdf?ids=ID&ids=ID` | one PDF for 2 to 10 of your analyses |
 | `DELETE /analyses/{id}` | delete an analysis |
 
 All routes except `/health` and the dashboard files need an `X-API-Key` header.
