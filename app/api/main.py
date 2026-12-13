@@ -39,7 +39,7 @@ from pathlib import Path
 from typing import Any, Awaitable
 
 from fastapi import FastAPI, File, HTTPException, Query, Request, UploadFile
-from fastapi.responses import JSONResponse, Response
+from fastapi.responses import FileResponse, JSONResponse, Response
 from starlette.concurrency import run_in_threadpool
 
 from app.core.logging_config import setup_logging
@@ -53,7 +53,13 @@ API_VERSION = "0.2.0"
 LOG_DIR = Path(__file__).resolve().parents[2] / "logs"
 ANALYZE_PATH = "/analyze"
 ALLOWED_SUFFIXES = (".json", ".xml")
-PUBLIC_PATHS = frozenset({"/health"})
+PUBLIC_PATHS = frozenset({"/health", "/dashboard", "/dashboard/app.js", "/dashboard/style.css"})
+WEB_DIR = Path(__file__).resolve().parents[1] / "web"
+# The dashboard page may run its own script and stylesheet files, and nothing else.
+DASHBOARD_CSP = (
+    "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; "
+    "img-src 'self' data:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
+)
 MULTIPART_OVERHEAD_BYTES = 64 * 1024  # room for the form headers around the file
 MAX_PAGE_SIZE = 100
 # Sent with every response, including errors and /health. Browsers only honour
@@ -170,13 +176,30 @@ def create_app(
         response.headers["X-Content-Type-Options"] = "nosniff"
         response.headers["Cache-Control"] = "no-store"
         for name, value in SECURITY_HEADERS.items():
-            response.headers[name] = value
+            response.headers.setdefault(name, value)
         return response
 
     @app.exception_handler(Exception)
     async def unexpected_error(request: Request, exc: Exception) -> JSONResponse:
         logger.exception("Unhandled error on %s", request.url.path)
         return JSONResponse({"detail": "Internal server error."}, status_code=500)
+
+    @app.get("/dashboard")
+    def dashboard() -> FileResponse:
+        """The dashboard page. It holds no data: the browser asks the API for everything, with the key."""
+        return FileResponse(
+            WEB_DIR / "dashboard.html",
+            media_type="text/html; charset=utf-8",
+            headers={"Content-Security-Policy": DASHBOARD_CSP},
+        )
+
+    @app.get("/dashboard/app.js")
+    def dashboard_script() -> FileResponse:
+        return FileResponse(WEB_DIR / "app.js", media_type="text/javascript; charset=utf-8")
+
+    @app.get("/dashboard/style.css")
+    def dashboard_style() -> FileResponse:
+        return FileResponse(WEB_DIR / "style.css", media_type="text/css; charset=utf-8")
 
     @app.get("/health")
     def health() -> dict[str, str]:

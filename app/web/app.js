@@ -1,0 +1,149 @@
+"use strict";
+
+// The key lives only in this variable. It is never written to browser storage,
+// so a page reload asks for it again.
+const state = { apiKey: "" };
+
+const $ = (id) => document.getElementById(id);
+
+function setStatus(message, isError = false) {
+  const box = $("status");
+  box.textContent = message;
+  box.className = isError ? "status error" : "status";
+}
+
+function reportError(error) {
+  setStatus(error.message, true);
+}
+
+async function api(path) {
+  const response = await fetch(path, {
+    headers: { "X-API-Key": state.apiKey },
+    cache: "no-store",
+  });
+  if (response.status === 401) {
+    state.apiKey = "";
+    throw new Error("The key was rejected. Enter it again.");
+  }
+  if (response.status === 429) {
+    throw new Error("Too many requests. Wait a minute, then try again.");
+  }
+  if (!response.ok) {
+    throw new Error(`The server returned an error (${response.status}).`);
+  }
+  return response.json();
+}
+
+// Every value from a report is inserted with textContent, never innerHTML,
+// so report text (for example a scanner's alert title) cannot run as HTML.
+function cell(text, className) {
+  const td = document.createElement("td");
+  td.textContent = text === null || text === undefined ? "" : String(text);
+  if (className) td.className = className;
+  return td;
+}
+
+function severityName(value) {
+  if (value && typeof value === "object") return value.name ?? "";
+  return value ?? "";
+}
+
+function addField(parent, label, value) {
+  if (value === null || value === undefined || value === "") return;
+  const line = document.createElement("div");
+  const name = document.createElement("span");
+  name.className = "label";
+  name.textContent = `${label}: `;
+  line.append(name, document.createTextNode(String(value)));
+  parent.append(line);
+}
+
+function hideDetail() {
+  $("detail").hidden = true;
+  $("findings").replaceChildren();
+}
+
+async function loadList() {
+  const data = await api("/analyses?limit=50");
+  const rows = $("rows");
+  rows.replaceChildren();
+  for (const item of data.items) {
+    const row = document.createElement("tr");
+    row.tabIndex = 0;
+    row.addEventListener("click", () => showDetail(item.analysis_id).catch(reportError));
+    row.addEventListener("keydown", (event) => {
+      if (event.key === "Enter") showDetail(item.analysis_id).catch(reportError);
+    });
+    const level = String(item.overall_risk_level || "").toLowerCase();
+    row.append(
+      cell(item.created_at),
+      cell(item.source_type),
+      cell(item.overall_risk_level, `risk-${level}`),
+      cell(item.total_risk_score),
+      cell(item.total_findings),
+    );
+    rows.append(row);
+  }
+  setStatus(`${data.total} saved analyses. Showing ${data.items.length}.`);
+}
+
+async function showDetail(id) {
+  const record = await api(`/analyses/${encodeURIComponent(id)}`);
+  $("detail-title").textContent = `Analysis ${record.analysis_id}`;
+  $("detail-meta").textContent =
+    `${record.created_at} · ${record.source_type} · ${record.overall_risk_level} · score ${record.total_risk_score}`;
+
+  const list = $("findings");
+  list.replaceChildren();
+  const findings = record.vulnerabilities || [];
+  if (findings.length === 0) {
+    const none = document.createElement("li");
+    none.textContent = "No findings in this analysis.";
+    list.append(none);
+  }
+  for (const vuln of findings) {
+    const item = document.createElement("li");
+    const title = document.createElement("strong");
+    title.textContent = vuln.title || "(untitled)";
+    item.append(title);
+    addField(item, "Severity", severityName(vuln.severity));
+    addField(item, "Asset", vuln.affected_asset);
+    addField(item, "Confidence", vuln.confidence);
+    addField(item, "CVSS", vuln.cvss_score);
+    addField(item, "CWE", vuln.cwe_id);
+    addField(item, "Description", vuln.description);
+    addField(item, "Recommendation", vuln.recommendation);
+    list.append(item);
+  }
+  $("detail").hidden = false;
+}
+
+$("key-form").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  state.apiKey = $("api-key").value.trim();
+  $("api-key").value = "";
+  hideDetail();
+  try {
+    await loadList();
+  } catch (error) {
+    reportError(error);
+  }
+});
+
+$("refresh").addEventListener("click", () => {
+  if (!state.apiKey) {
+    setStatus("Enter your API key first.", true);
+    return;
+  }
+  hideDetail();
+  loadList().catch(reportError);
+});
+
+$("forget").addEventListener("click", () => {
+  state.apiKey = "";
+  $("rows").replaceChildren();
+  hideDetail();
+  setStatus("Key forgotten. Enter it again to load your analyses.");
+});
+
+setStatus("Enter your API key to load your saved analyses.");

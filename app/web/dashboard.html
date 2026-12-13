@@ -1,0 +1,39 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>VulnMind AI - Dashboard</title>
+  <link rel="stylesheet" href="/dashboard/style.css">
+</head>
+<body>
+  <header>
+    <h1>VulnMind AI</h1>
+    <p class="subtle">Your saved analyses</p>
+  </header>
+  <main>
+    <form id="key-form" class="key-form">
+      <label for="api-key">API key</label>
+      <input id="api-key" type="password" autocomplete="off" required>
+      <button type="submit">Load</button>
+      <button type="button" id="forget">Forget key</button>
+    </form>
+    <div class="toolbar">
+      <button type="button" id="refresh">Refresh</button>
+    </div>
+    <div id="status" class="status" role="status"></div>
+    <table>
+      <thead>
+        <tr><th>Created (UTC)</th><th>Source</th><th>Risk</th><th>Score</th><th>Findings</th></tr>
+      </thead>
+      <tbody id="rows"></tbody>
+    </table>
+    <section id="detail" hidden>
+      <h2 id="detail-title"></h2>
+      <p id="detail-meta" class="subtle"></p>
+      <ol id="findings"></ol>
+    </section>
+  </main>
+  <script src="/dashboard/app.js" defer></script>
+</body>
+</html>
