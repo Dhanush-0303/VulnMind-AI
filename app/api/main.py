@@ -1,4 +1,4 @@
-"""VulnMind AI web API (Phase 6, Day 18).
+"""VulnMind AI web API (Phase 6, Day 32).
 
 Endpoints (every route except /health needs an X-API-Key header):
     GET    /health              open; tells you the service is running
@@ -6,6 +6,10 @@ Endpoints (every route except /health needs an X-API-Key header):
     GET    /analyses            list YOUR saved analyses (newest first, paged)
     GET    /analyses/{id}       fetch one of YOUR saved analyses
     DELETE /analyses/{id}       delete one of YOUR saved analyses
+    POST   /targets             claim a domain you own; returns the token to publish
+    POST   /targets/verify      check the published proof and mark the domain verified
+    GET    /targets             list YOUR claimed domains and their status
+    DELETE /targets/{hostname}  remove one of YOUR claims
 
 Users and keys are managed with manage_users.py. Each user sees only their own history.
 
@@ -21,6 +25,8 @@ Safety rules built in:
     * Reports go through the same parsing, scope checks and validation as the
       command line (app.engines.pipeline.run_analysis).
     * Other users' analyses look exactly like missing ones (404).
+    * Domains must be proven (a token file on the site) before they count as yours.
+      Verification is per user and limited to a few attempts per minute.
     * Error messages never include server paths or internal details.
     * Every request is written to the audit log (logger 'vulnmind.audit').
 
@@ -40,11 +46,21 @@ from typing import Any, Awaitable
 
 from fastapi import FastAPI, File, HTTPException, Query, Request, UploadFile
 from fastapi.responses import FileResponse, JSONResponse, Response
+from pydantic import BaseModel, Field
 from starlette.concurrency import run_in_threadpool
 
 from app.core.logging_config import setup_logging
+from app.core.ownership import (
+    Fetcher,
+    OwnershipError,
+    TargetClaim,
+    TargetRegistry,
+    VerificationFailedError,
+    fetch_verification_file,
+    verification_instructions,
+)
 from app.core.rate_limit import WINDOW_SECONDS, RateLimitSettings, SlidingWindowLimiter
-from app.core.scope import DEFAULT_SCOPE_FILE, ScopeConfigError, ScopeError
+from app.core.scope import DEFAULT_SCOPE_FILE, InvalidTargetError, ScopeConfigError, ScopeError
 from app.core.storage import ANALYSIS_ID_PATTERN, DEFAULT_DB_PATH, AnalysisStore
 from app.engines.analyzer import MAX_REPORT_SIZE_BYTES, AnalyzerError
 from app.engines.compare import compare_analyses
@@ -65,6 +81,7 @@ DASHBOARD_CSP = (
 MULTIPART_OVERHEAD_BYTES = 64 * 1024  # room for the form headers around the file
 MAX_PAGE_SIZE = 100
 MAX_COMBINED_REPORTS = 10
+VERIFY_ATTEMPTS_PER_MINUTE = 5  # verification makes an outbound request, so it is limited more tightly
 # Sent with every response, including errors and /health. Browsers only honour
 # Strict-Transport-Security over HTTPS, but sending it costs nothing.
 SECURITY_HEADERS = {
@@ -100,12 +117,32 @@ def _too_many(wait_seconds: float, detail: str) -> JSONResponse:
     )
 
 
+class TargetRequest(BaseModel):
+    """Body for registering or verifying a target."""
+
+    hostname: str = Field(min_length=1, max_length=253)
+
+
+def _claim_view(claim: TargetClaim) -> dict[str, Any]:
+    """What the API shows about a claim. The token is only shown while it is still needed."""
+    view: dict[str, Any] = {
+        "hostname": claim.hostname,
+        "verified": claim.verified,
+        "verified_at": claim.verified_at,
+        "created_at": claim.created_at,
+    }
+    if not claim.verified:
+        view["instructions"] = verification_instructions(claim)
+    return view
+
+
 def create_app(
     scope_file: Path = DEFAULT_SCOPE_FILE,
     max_upload_bytes: int = MAX_REPORT_SIZE_BYTES,
     db_path: Path = DEFAULT_DB_PATH,
     settings: RateLimitSettings = RateLimitSettings(),
     clock: Callable[[], float] = time.monotonic,
+    target_fetcher: Fetcher | None = None,
 ) -> FastAPI:
     """Build the API.
 
@@ -115,6 +152,7 @@ def create_app(
         db_path: the SQLite file holding users and the analysis history.
         settings: how many requests, uploads and failed logins are allowed per minute.
         clock: time source for the rate limits (tests pass a fake one).
+        target_fetcher: how ownership proofs are fetched (tests pass a fake one).
 
     Raises:
         StorageError: if the database cannot be opened.
@@ -123,6 +161,11 @@ def create_app(
     requests_limiter = SlidingWindowLimiter(settings.requests_per_minute, WINDOW_SECONDS, clock)
     uploads_limiter = SlidingWindowLimiter(settings.uploads_per_minute, WINDOW_SECONDS, clock)
     failed_logins = SlidingWindowLimiter(settings.failed_logins_per_minute, WINDOW_SECONDS, clock)
+    verify_limiter = SlidingWindowLimiter(VERIFY_ATTEMPTS_PER_MINUTE, WINDOW_SECONDS, clock)
+    targets = TargetRegistry(
+        Path(db_path).with_name("targets.db"),
+        fetcher=target_fetcher or fetch_verification_file,
+    )
 
     # The built-in interactive docs are switched off: they would be an extra open surface.
     app = FastAPI(title="VulnMind AI", version=API_VERSION, docs_url=None, redoc_url=None, openapi_url=None)
@@ -347,6 +390,55 @@ def create_app(
         if not ANALYSIS_ID_PATTERN.match(analysis_id) or not store.delete_analysis(analysis_id, owner_id):
             raise HTTPException(404, "Analysis not found.")
         audit.info("api analysis deleted user=%s id=%s", _user_name(request), analysis_id)
+        return Response(status_code=204)
+
+    @app.post("/targets", status_code=201)
+    def register_target(body: TargetRequest, request: Request) -> dict[str, Any]:
+        """Claim a domain you own. Returns the token to publish as proof."""
+        try:
+            claim = targets.register(_owner(request), body.hostname)
+        except InvalidTargetError as exc:
+            raise HTTPException(422, str(exc)) from None
+        except OwnershipError as exc:
+            raise HTTPException(409, str(exc)) from None
+        return _claim_view(claim)
+
+    @app.post("/targets/verify")
+    def verify_target(body: TargetRequest, request: Request) -> dict[str, Any]:
+        """Check the published proof and mark the domain as verified."""
+        owner_id = _owner(request)
+        wait = verify_limiter.take(_user_name(request))
+        if wait is not None:
+            audit.warning("api verify rate limited user=%s", _user_name(request))
+            raise HTTPException(
+                429,
+                "Too many verification attempts. Slow down.",
+                headers={"Retry-After": str(math.ceil(wait))},
+            )
+        try:
+            claim = targets.verify(owner_id, body.hostname)
+        except InvalidTargetError as exc:
+            raise HTTPException(422, str(exc)) from None
+        except VerificationFailedError as exc:
+            raise HTTPException(422, str(exc)) from None
+        except OwnershipError as exc:
+            raise HTTPException(409, str(exc)) from None
+        return _claim_view(claim)
+
+    @app.get("/targets")
+    def list_targets(request: Request) -> dict[str, Any]:
+        """The caller's claimed domains and whether each is verified."""
+        return {"items": [_claim_view(claim) for claim in targets.list_targets(_owner(request))]}
+
+    @app.delete("/targets/{hostname}", status_code=204)
+    def delete_target(hostname: str, request: Request) -> Response:
+        """Remove one of the caller's claims."""
+        try:
+            removed = targets.remove(_owner(request), hostname)
+        except InvalidTargetError:
+            removed = False
+        if not removed:
+            raise HTTPException(404, "Target not found.")
         return Response(status_code=204)
 
     return app
